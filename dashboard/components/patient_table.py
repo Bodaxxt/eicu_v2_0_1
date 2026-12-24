@@ -28,7 +28,7 @@ class PatientTable:
         on_simulate: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.all_records = records
-        self.filtered_records = records
+        self.filtered_records = records[:config.ROWS_PER_PAGE]
         self.on_select = on_select
         self.on_simulate = on_simulate
         self.selected_patient: Optional[Dict[str, Any]] = None
@@ -149,6 +149,6 @@ class PatientTable:
 
     def update_rows(self, rows: List[Dict[str, Any]]) -> None:
         """Updates the table rows reactively upon filter/search changes."""
-        self.filtered_records = rows
-        self.table.rows = rows
+        self.filtered_records = rows[:100]
+        self.table.rows = rows[:100]
         self.table.update()
