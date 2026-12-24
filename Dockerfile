@@ -25,8 +25,11 @@ COPY training ./training
 # binary model pipelines deterministically from the cohort during build.
 RUN if [ ! -f model_artifacts_v2/mortality_pipeline.pkl ]; then python training/train.py; fi
 
-RUN rm -rf dashboard/cache/* \
-    && mkdir -p dashboard/cache \
+# Precompute the cohort tier cache in the image so the first homepage
+# request does not recompute tiers for all patients on the runtime CPU.
+RUN python -c "from dashboard.utils.data_loader import DataLoader; DataLoader.load_cohort()"
+
+RUN mkdir -p dashboard/cache \
     && useradd --create-home --uid 10001 icuguard \
     && chown -R icuguard:icuguard /app
 
