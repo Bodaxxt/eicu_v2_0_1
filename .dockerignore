@@ -9,7 +9,6 @@ __pycache__
 .env
 dashboard/cache/*
 tests
-training
 figures
 model_artifacts
 icu_guard_v4_multilabel.ipynb
