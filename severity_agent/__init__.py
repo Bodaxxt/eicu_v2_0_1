@@ -1,24 +1,23 @@
-"""
-ICU Guard v5.0 — Clinical Decision Support & Reasoning Agent Package
-====================================================================
-Evidence-based multi-modal clinical reasoning, uncertainty quantification,
-and safety oversight layer for ICU patient deterioration.
+"""ICU Guard: an educational research prototype on historical demo data.
 
-Modules:
-- config: Evidence-based clinical thresholds and guidelines.
-- detectors: 11 Physiological organ system detectors (Berlin, SSC, KDIGO, GCS, SOFA, ISTH, ADA, AABB).
-- patterns: 16 Multi-system clinical syndrome patterns (Septic Shock, ARDS, AKI, MOF, Cardiogenic, Hemorrhagic, etc.).
-- validator: 6-layer prediction sanity, temporal plausibility, and OOD checks.
-- severity: Non-downgrading severity arbitration and absolute safety overrides.
-- reasoning: Causal graphs, trajectory prediction, multi-hypothesis tracking, and counterfactuals.
-- narrative: Structured bilingual clinical report generation (English & Arabic).
-- uncertainty: Conformal intervals, bootstrap sampling, and epistemic/aleatoric uncertainty.
-- trends: Dynamic velocity, rate of change, and autonomic instability analysis.
-- similarity: Historical cohort case retrieval and empirical outcome matching.
-- recommendations: Actionable clinical bundles (SSC Hour-1, KDIGO AKI, ARDSNet, Transfusion MTP).
-- audit: FDA SaMD / EU MDR-compliant cryptographically verifiable hash-chained audit ledger.
-- llm_copilot: Optional advisory second-opinion reviewer, SBAR handoff, chat, and what-if simulation.
-- agent: Main SeverityAgent interface.
+Not a medical device and not for clinical use. Two calibrated hour-6 models
+score only the patients their questions apply to; rule outputs are flags for review rather
+than diagnoses, and the system recommends no treatment.
+
+- clinical_language: the one place review-flag wording and disclaimers live.
+- config: rule thresholds, with borrowed bands and judgement calls labelled.
+- data_quality: units, plausibility, and missing-versus-zero.
+- detectors: eleven rules over recorded values, or insufficient data.
+- patterns: sixteen combinations of findings in one six-hour window.
+- validator: missingness and consistency checks, not clinical validation.
+- severity: non-downgrading tier arbitration.
+- reasoning: descriptive co-occurrence summary and its limits.
+- uncertainty: missingness, sensitivity and hand-set margins.
+- trends: window variability; direction is not assessable.
+- similarity: nearest demo-cohort rows, descriptively.
+- recommendations: flags for clinician review, never treatment.
+- audit: local hash-chained provenance log, not regulatory compliance.
+- llm_copilot: optional, disabled without a key, and barred from dosing.
 """
 
 from severity_agent.agent import SeverityAgent, FullClinicalAssessment
@@ -29,7 +28,7 @@ from severity_agent.detectors import (
     HemodynamicDetector,
     RenalDetector,
     NeurologicalDetector,
-    SepsisDetector,
+    SirsLactateScreen,
     HepaticDetector,
     CoagulationDetector,
     MetabolicDetector,
@@ -40,32 +39,32 @@ from severity_agent.detectors import (
 from severity_agent.patterns import (
     PatternMatch,
     BasePattern,
-    SepticShockPattern,
-    ARDSPattern,
-    AKIPattern,
-    MOFPattern,
-    NeuroRespiratoryPattern,
-    CardiogenicShockPattern,
-    HemorrhagicShockPattern,
-    DICPattern,
-    DeliriumPattern,
-    RefractoryShockPattern,
-    Type1RespiratoryFailurePattern,
-    Type2RespiratoryFailurePattern,
-    HepatorenalSyndromePattern,
-    PostoperativeDeteriorationPattern,
+    SirsPerfusionFlagPattern,
+    HypoxemiaFlagPattern,
+    RenalDysfunctionFlagPattern,
+    MultiSystemDysfunctionPattern,
+    ReducedConsciousnessRespiratoryPattern,
+    NarrowPulsePressureHypotensionPattern,
+    AnemiaHypotensionPattern,
+    ThrombocytopeniaCoagulopathyPattern,
+    ReducedConsciousnessPattern,
+    HypotensionWithVasopressorPattern,
+    HypoxemiaWithoutHypercapniaPattern,
+    HypercapniaAcidemiaPattern,
+    CombinedHepaticRenalPattern,
+    SurgicalAdmissionInstabilityPattern,
     SevereAcidemiaPattern,
-    HyperosmolarCrisisPattern
+    HyperglycemiaAcidemiaPattern
 )
 from severity_agent.validator import PredictionValidator, ValidationReport
 from severity_agent.severity import SeverityEvaluator, SeverityAssessment
-from severity_agent.reasoning import ClinicalReasoningEngine, ClinicalReasoningReport, DifferentialCandidate
+from severity_agent.reasoning import ClinicalReasoningEngine, ClinicalReasoningReport, ReviewPriority
 from severity_agent.narrative import ClinicalNarrativeGenerator
 from severity_agent.uncertainty import UncertaintyQuantifier, UncertaintyReport, TargetUncertainty
 from severity_agent.trends import TrendAnalyzer, PatientTrendReport, VariableTrend
 from severity_agent.similarity import PatientSimilarityEngine, SimilarityReport, SimilarCase
-from severity_agent.recommendations import RecommendationEngine, ActionablePlan, ClinicalActionItem
-from severity_agent.audit import RegulatoryAuditLogger, AuditRecord
+from severity_agent.recommendations import RecommendationEngine, ReviewPlan, ReviewFlagItem
+from severity_agent.audit import AuditLogger, AuditRecord
 from severity_agent.llm_copilot import (
     ClinicalReviewer,
     BedsideClinicalChat,
@@ -89,7 +88,7 @@ __all__ = [
     "HemodynamicDetector",
     "RenalDetector",
     "NeurologicalDetector",
-    "SepsisDetector",
+    "SirsLactateScreen",
     "HepaticDetector",
     "CoagulationDetector",
     "MetabolicDetector",
@@ -99,22 +98,22 @@ __all__ = [
     # Patterns
     "PatternMatch",
     "BasePattern",
-    "SepticShockPattern",
-    "ARDSPattern",
-    "AKIPattern",
-    "MOFPattern",
-    "NeuroRespiratoryPattern",
-    "CardiogenicShockPattern",
-    "HemorrhagicShockPattern",
-    "DICPattern",
-    "DeliriumPattern",
-    "RefractoryShockPattern",
-    "Type1RespiratoryFailurePattern",
-    "Type2RespiratoryFailurePattern",
-    "HepatorenalSyndromePattern",
-    "PostoperativeDeteriorationPattern",
+    "SirsPerfusionFlagPattern",
+    "HypoxemiaFlagPattern",
+    "RenalDysfunctionFlagPattern",
+    "MultiSystemDysfunctionPattern",
+    "ReducedConsciousnessRespiratoryPattern",
+    "NarrowPulsePressureHypotensionPattern",
+    "AnemiaHypotensionPattern",
+    "ThrombocytopeniaCoagulopathyPattern",
+    "ReducedConsciousnessPattern",
+    "HypotensionWithVasopressorPattern",
+    "HypoxemiaWithoutHypercapniaPattern",
+    "HypercapniaAcidemiaPattern",
+    "CombinedHepaticRenalPattern",
+    "SurgicalAdmissionInstabilityPattern",
     "SevereAcidemiaPattern",
-    "HyperosmolarCrisisPattern",
+    "HyperglycemiaAcidemiaPattern",
     # Reasoning & Severity & Validation
     "PredictionValidator",
     "ValidationReport",
@@ -122,7 +121,7 @@ __all__ = [
     "SeverityAssessment",
     "ClinicalReasoningEngine",
     "ClinicalReasoningReport",
-    "DifferentialCandidate",
+    "ReviewPriority",
     "ClinicalNarrativeGenerator",
     # Advanced Tools
     "UncertaintyQuantifier",
@@ -135,9 +134,9 @@ __all__ = [
     "SimilarityReport",
     "SimilarCase",
     "RecommendationEngine",
-    "ActionablePlan",
-    "ClinicalActionItem",
-    "RegulatoryAuditLogger",
+    "ReviewPlan",
+    "ReviewFlagItem",
+    "AuditLogger",
     "AuditRecord",
     # LLM Copilot
     "ClinicalReviewer",

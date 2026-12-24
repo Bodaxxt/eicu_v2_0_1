@@ -1,6 +1,6 @@
 """
 ICU Guard v5.0 — Real-Time Streaming & Telemetry Analysis Engine
-Phase 2: High-Frequency Bedside Signal Simulation & Live Deterioration Inference.
+Synthetic signal simulation for the Live Monitor page. No device, no model.
 """
 
 from dashboard.streaming.data_streamer import DataStreamer, StreamFrame

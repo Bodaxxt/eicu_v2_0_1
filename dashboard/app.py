@@ -1,11 +1,13 @@
 """
 ICU Guard v5.0 — Main NiceGUI Dashboard Application
-Configures routes, assets, dark mode theme, and starts WebSocket runtime.
+Configures routes, assets, the white presentation theme, and starts WebSocket runtime.
 """
 
 import sys
 import io
 import os
+import secrets
+import base64
 from typing import Optional
 from pathlib import Path
 from nicegui import ui, app
@@ -15,7 +17,7 @@ if sys.platform == "win32":
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, JSONResponse
 
 from dashboard.config import config
 from dashboard.pages.patient_selection import patient_selection_page
@@ -32,7 +34,7 @@ if config.ASSETS_DIR.exists():
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Enforces Content-Security-Policy with 'unsafe-eval' and 'unsafe-inline' for Plotly/Vue."""
+    """Permissive CSP that Plotly and Vue need locally. Not a security boundary; do not expose this server."""
     async def dispatch(self, request: Request, call_next):
         response: Response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
@@ -46,15 +48,59 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class BasicAuthMiddleware(BaseHTTPMiddleware):
+    """Optional shared-password gate for hosted demos.
+
+    Set ICU_GUARD_ACCESS_PASSWORD in the host environment. The username is
+    ICU_GUARD_ACCESS_USERNAME (default: doctor). /healthz stays public so
+    Render can check liveness without receiving the password.
+    """
+    async def dispatch(self, request: Request, call_next):
+        password = os.environ.get("ICU_GUARD_ACCESS_PASSWORD", "")
+        if not password or request.url.path == "/healthz":
+            return await call_next(request)
+        username = os.environ.get("ICU_GUARD_ACCESS_USERNAME", "doctor")
+        header = request.headers.get("authorization", "")
+        valid = False
+        if header.lower().startswith("basic "):
+            try:
+                decoded = base64.b64decode(header[6:]).decode("utf-8")
+                supplied_user, supplied_password = decoded.split(":", 1)
+                valid = secrets.compare_digest(supplied_user, username) and secrets.compare_digest(supplied_password, password)
+            except Exception:
+                valid = False
+        if not valid:
+            return Response("Authentication required", status_code=401, headers={"WWW-Authenticate": 'Basic realm="ICU Guard demo"'})
+        return await call_next(request)
+
+
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(BasicAuthMiddleware)
 
 
 def init_theme():
-    """Initializes clinical dark mode and global stylesheet with permissive CSP."""
-    ui.dark_mode().enable()
+    """Initialise the white presentation theme and its motion stylesheet."""
+    ui.dark_mode().disable()
+    ui.colors(
+        primary="#0b2530",
+        secondary="#008c95",
+        accent="#e63946",
+        positive="#178a50",
+        negative="#e63946",
+        info="#008c95",
+        warning="#f2a541",
+    )
     ui.add_head_html("""
-        <link rel="stylesheet" href="/assets/style.css">
+        <link rel="stylesheet" href="/assets/style.css?v=editorial-instrument-3">
     """)
+
+
+# -----------------------------------------------------------------------------
+# Health check (public; no patient data)
+# -----------------------------------------------------------------------------
+@app.get("/healthz")
+async def healthz():
+    return JSONResponse({"status": "ok", "service": "icu-guard", "clinical_use": False})
 
 
 # -----------------------------------------------------------------------------
@@ -76,42 +122,76 @@ def route_patient_selection():
 
 @ui.page("/simulation")
 def route_simulation(patient_id: Optional[str] = None):
-    """Phase 2: Real-Time Physiological Telemetry Simulation Monitor."""
+    """Synthetic vital-signs generator with rule flags."""
     init_theme()
     live_monitor_page(patient_id=patient_id)
 
 
 @ui.page("/live_monitor")
 def route_live_monitor(patient_id: Optional[str] = None):
-    """Phase 2: Dedicated Live Bedside Telemetry Monitor."""
+    """Same synthetic simulation."""
     init_theme()
     live_monitor_page(patient_id=patient_id)
 
 
 @ui.page("/final_assessment")
 def route_final_assessment(patient_id: Optional[str] = None):
-    """Phase 3: Final Clinical Assessment Report."""
+    """Model scores and rule flags for one historical record."""
     init_theme()
     final_assessment_page(patient_id=patient_id)
 
 
 @ui.page("/hl7_stream")
 def route_hl7_stream():
-    """Phase 7: HL7 Real-Time Ingestion Stream & Device Gateway."""
+    """HL7 sample messages parsed locally; nothing connected."""
     init_theme()
     hl7_stream_page()
 
 
 @ui.page("/live_prediction")
 def route_live_prediction(patient_id: Optional[str] = None):
-    """Continuous 5-Minute Prediction & Longitudinal Trajectory Dashboard."""
+    """One fixed synthetic scenario, replayed."""
     init_theme()
     live_prediction_page(patient_id=patient_id)
+
+
+def _storage_secret() -> str:
+    """
+    Return the NiceGUI storage secret from the environment.
+
+    The previously hard-coded value was published in git history and must be
+    treated as compromised; it is not reused here in any form.
+
+    - Normal use: set ICU_GUARD_STORAGE_SECRET (see .env.example). Generate
+      one with: python -c "import secrets; print(secrets.token_hex(32))"
+    - Local development only: set ICU_GUARD_ALLOW_EPHEMERAL_SECRET=1 to use a
+      random per-process secret. Sessions will not survive a restart, and
+      this mode must never be used for any shared or production deployment.
+    - Otherwise the app refuses to start, rather than falling back silently
+      to a known secret.
+    """
+    secret = os.environ.get("ICU_GUARD_STORAGE_SECRET", "").strip()
+    if secret:
+        return secret
+    if os.environ.get("ICU_GUARD_ALLOW_EPHEMERAL_SECRET", "").strip() == "1":
+        print(
+            "WARNING: ICU_GUARD_STORAGE_SECRET is not set; using a random "
+            "ephemeral secret for this process only (local development). "
+            "Sessions will not survive a restart."
+        )
+        return secrets.token_hex(32)
+    raise RuntimeError(
+        "ICU_GUARD_STORAGE_SECRET is not set. Generate one with "
+        "'python -c \"import secrets; print(secrets.token_hex(32))\"' and "
+        "put it in your environment (see .env.example), or set "
+        "ICU_GUARD_ALLOW_EPHEMERAL_SECRET=1 for local development only."
+    )
+
 
 def main():
     """Entry point to start the NiceGUI application server."""
     print("=" * 70)
-    print(" ICU GUARD v5.0 — STARTING NICEGUI CLINICAL DASHBOARD")
+    print(" ICU GUARD v5.0 — RESEARCH PROTOTYPE DASHBOARD (not for clinical use)")
     print(f" URL: http://{config.HOST}:{config.PORT}")
     print("=" * 70)
 
@@ -121,7 +201,7 @@ def main():
         port=config.PORT,
         dark=config.DARK_MODE,
         reload=config.RELOAD,
-        storage_secret="icu_guard_v5_secret_session_key_2026",
+        storage_secret=_storage_secret(),
     )
 
 

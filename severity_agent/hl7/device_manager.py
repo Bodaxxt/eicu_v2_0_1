@@ -1,5 +1,5 @@
 """
-device_manager.py — Multi-Device Bedside Telemetry Manager
+device_manager.py — Sample-message bookkeeping
 ===========================================================
 Tracks operational status, communication latency, message volume,
 and patient assignments across all 5 ICU medical device modalities.
@@ -20,7 +20,7 @@ logger = logging.getLogger("icu_guard.hl7.devices")
 
 @dataclass
 class DeviceStatus:
-    """Real-time connectivity and throughput statistics for a medical device."""
+    """Counters for messages this process generated or parsed. No device is connected."""
     device_id: str
     device_type: str         # "monitor" | "abg" | "lab" | "pumps" | "ventilator"
     bed_id: str
@@ -34,7 +34,7 @@ class DeviceStatus:
 
 class DeviceManager:
     """
-    Coordinates bedside telemetry across all 5 device modalities.
+    Keeps counters for the five sample sources.
     """
 
     DEVICE_TYPE_MAP = {

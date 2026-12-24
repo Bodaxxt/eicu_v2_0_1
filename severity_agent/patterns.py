@@ -1,12 +1,15 @@
-"""
-ICU Guard v4.2 — Clinical Syndrome & Pattern Detectors
-======================================================
-Identifies 5 complex multi-system critical care syndromes:
-1. Septic Shock Pattern        (SSC 2021: Sepsis + Hypotension + Dysoxia)
-2. ARDS Pattern                (Berlin Definition: Non-cardiogenic hypoxemia)
-3. AKI Pattern                 (KDIGO: Sepsis-induced or ischemic nephropathy)
-4. MOF Pattern                 (Multiple Organ Failure: >= 3 organ systems >= Grade 2)
-5. Neuro-Respiratory Pattern   (Depressed consciousness + Loss of airway protection / aspiration risk)
+"""Combinations of rule flags, named for what the data actually shows.
+
+Sixteen rules look for findings that occur together in the same six-hour
+window. Earlier versions named them after syndromes — hypotension with hyperlactatemia, ARDS,
+DIC, hepatorenal syndrome — that this dataset cannot establish, because it
+lacks infection data, FiO2 and PEEP, imaging, baseline creatinine, D-dimer,
+fibrinogen, ketones and a medication list. The logic is unchanged; the names
+now describe the recorded findings, the confidence field describes how much
+of the rule fired rather than diagnostic confidence, and the only action a
+flag produces is a request for clinician review that names the missing data.
+Extreme values in different systems may also come from different moments in
+the window, which these aggregates cannot resolve.
 """
 
 from abc import ABC, abstractmethod
@@ -15,14 +18,15 @@ from typing import Dict, Any, List, Optional
 import logging
 
 from severity_agent.detectors import OrganAssessment
-from severity_agent.config import PATTERN_CONFIG
+from severity_agent.config import PATTERN_CONFIG, SOFA_SYSTEMS
+from severity_agent.clinical_language import flag_for_review, no_flag
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class PatternMatch:
-    """Clinical diagnostic pattern result."""
+    """One rule combination result. Confidence describes how much of the rule fired, not diagnostic confidence."""
     pattern_name: str
     detected: bool
     confidence: str               # "HIGH", "MODERATE", "LOW", "NONE"
@@ -32,7 +36,7 @@ class PatternMatch:
 
 
 class BasePattern(ABC):
-    """Abstract base class for multi-system clinical syndrome patterns."""
+    """Base class for rules that combine flags from several systems."""
 
     def __init__(self, name: str):
         self.name = name
@@ -44,7 +48,7 @@ class BasePattern(ABC):
         vitals: Dict[str, Any]
     ) -> PatternMatch:
         """
-        Evaluate if the syndrome pattern is manifested across organ systems.
+        Evaluate whether this combination of recorded findings is present.
         
         Args:
             organ_assessments: Dict mapping organ name to OrganAssessment.
@@ -53,14 +57,11 @@ class BasePattern(ABC):
         pass
 
 
-class SepticShockPattern(BasePattern):
-    """
-    Septic Shock Syndrome:
-    Requires systemic inflammation / sepsis evidence + hemodynamic instability + cellular dysoxia (Lactate > 4.0).
-    """
+class SirsPerfusionFlagPattern(BasePattern):
+    """SIRS/lactate screen positive together with hemodynamic instability and/or lactate at or above the cutoff. Infection is unknown, so this is not sepsis or hypotension with hyperlactatemia."""
 
     def __init__(self):
-        super().__init__(name="Septic Shock")
+        super().__init__(name="SIRS screen with hypotension and/or hyperlactatemia")
 
     def evaluate(
         self,
@@ -68,7 +69,7 @@ class SepticShockPattern(BasePattern):
         vitals: Dict[str, Any]
     ) -> PatternMatch:
         criteria: List[str] = []
-        sepsis = organ_assessments.get("Sepsis")
+        sirs = organ_assessments.get("SIRS/Lactate Screen")
         hemo = organ_assessments.get("Hemodynamic")
 
         lactate = vitals.get('lactate_max') or vitals.get('lactate_mean') or vitals.get('lactate')
@@ -77,35 +78,35 @@ class SepticShockPattern(BasePattern):
         except (ValueError, TypeError):
             lactate = None
 
-        has_sepsis = sepsis is not None and sepsis.grade >= 1
-        has_hypotension = hemo is not None and hemo.grade >= 1
-        has_dysoxia = lactate is not None and lactate >= PATTERN_CONFIG['septic_shock']['lactate_cutoff']
+        screen_positive = sirs is not None and sirs.at_least(1)
+        has_hypotension = hemo is not None and hemo.at_least(1)
+        has_high_lactate = lactate is not None and lactate >= PATTERN_CONFIG['sirs_perfusion']['lactate_cutoff']
 
-        if has_sepsis:
-            criteria.append(f"Systemic infection/SIRS identified ({sepsis.description})")
+        if screen_positive:
+            criteria.append(f"SIRS/lactate screen positive ({sirs.description}); infection unknown")
         if has_hypotension:
             criteria.append(f"Vasomotor instability / hypotension identified ({hemo.description})")
-        if has_dysoxia:
-            criteria.append(f"Cellular hypoperfusion (Lactate {lactate:.1f} mmol/L >= {PATTERN_CONFIG['septic_shock']['lactate_cutoff']} mmol/L)")
+        if has_high_lactate:
+            criteria.append(f"Raised lactate (Lactate {lactate:.1f} mmol/L >= {PATTERN_CONFIG['sirs_perfusion']['lactate_cutoff']} mmol/L)")
 
-        # Full septic shock: Sepsis + Hypotension + Lactate > 4
-        if has_sepsis and has_hypotension and has_dysoxia:
+        # All three parts of the rule fired
+        if screen_positive and has_hypotension and has_high_lactate:
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Immediate Surviving Sepsis Hour-1 Bundle: 30 mL/kg crystalloids, blood cultures, broad-spectrum IV antibiotics, start norepinephrine titration to target MAP >= 65.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
-        # Probable / impending septic shock
-        elif has_sepsis and (has_hypotension or has_dysoxia):
+        # Screen plus one of the other two parts
+        elif screen_positive and (has_hypotension or has_high_lactate):
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="High risk of septic decompensation: Fluid challenge response assessment, serial lactate clearance every 2-4h, early vasopressor line preparation.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -114,19 +115,16 @@ class SepticShockPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Continue routine sepsis surveillance.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class ARDSPattern(BasePattern):
-    """
-    Acute Respiratory Distress Syndrome (Berlin Definition):
-    Severe refractory hypoxemic respiratory failure with pulmonary consolidation / gas exchange barrier.
-    """
+class HypoxemiaFlagPattern(BasePattern):
+    """Low recorded SaO2 or PaO2, or a high respiratory grade. Without FiO2, PEEP, timing and imaging this cannot be called ARDS."""
 
     def __init__(self):
-        super().__init__(name="Acute Respiratory Distress Syndrome (ARDS)")
+        super().__init__(name="Hypoxemia flag")
 
     def evaluate(
         self,
@@ -144,14 +142,14 @@ class ARDSPattern(BasePattern):
         except (ValueError, TypeError):
             pass
 
-        has_resp_injury = resp is not None and resp.grade >= 2
+        has_resp_injury = resp is not None and resp.at_least(2)
         has_severe_hypoxemia = (pao2 is not None and pao2 < 65.0) or (sao2 is not None and sao2 < 88.0)
 
         if has_resp_injury:
-            criteria.append(f"Significant lung injury ({resp.description})")
+            criteria.append(f"Respiratory flag ({resp.description})")
         if has_severe_hypoxemia:
             val_str = f"PaO2 {pao2:.1f} mmHg" if pao2 is not None else f"SaO2 {sao2:.1f}%"
-            criteria.append(f"Severe refractory hypoxemia ({val_str})")
+            criteria.append(f"Low recorded oxygen value ({val_str})")
 
         if has_resp_injury and has_severe_hypoxemia:
             return PatternMatch(
@@ -159,7 +157,7 @@ class ARDSPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Implement lung-protective mechanical ventilation (tidal volume 4-6 mL/kg PBW, plateau pressure < 30 cmH2O), optimize PEEP titration, consider neuromuscular blockade or prone positioning if P/F < 150.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif has_resp_injury or (resp is not None and resp.grade == 1 and has_severe_hypoxemia):
@@ -168,7 +166,7 @@ class ARDSPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Evaluate for early ARDS: high-flow nasal cannula (HFNC) with close ROX index monitoring; obtain immediate portable chest radiograph.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -177,19 +175,16 @@ class ARDSPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Maintain standard oxygenation targets (SpO2 92-96%).",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class AKIPattern(BasePattern):
-    """
-    Acute Kidney Injury Syndrome:
-    Renal dysfunction secondary to septic injury (endothelial / microvascular) or ischemic hypoperfusion.
-    """
+class RenalDysfunctionFlagPattern(BasePattern):
+    """Raised creatinine or BUN, or low recorded urine, sometimes alongside a positive SIRS screen or hypotension. Without a baseline creatinine this is not KDIGO staging, and the cause is unknown."""
 
     def __init__(self):
-        super().__init__(name="Acute Kidney Injury (Sepsis/Ischemia Induced)")
+        super().__init__(name="Renal dysfunction flag")
 
     def evaluate(
         self,
@@ -198,38 +193,38 @@ class AKIPattern(BasePattern):
     ) -> PatternMatch:
         criteria: List[str] = []
         renal = organ_assessments.get("Renal")
-        sepsis = organ_assessments.get("Sepsis")
+        sirs = organ_assessments.get("SIRS/Lactate Screen")
         hemo = organ_assessments.get("Hemodynamic")
 
-        has_renal = renal is not None and renal.grade >= 1
-        has_sepsis = sepsis is not None and sepsis.grade >= 1
-        has_hemo = hemo is not None and hemo.grade >= 1
+        has_renal = renal is not None and renal.at_least(1)
+        screen_positive = sirs is not None and sirs.at_least(1)
+        has_hemo = hemo is not None and hemo.at_least(1)
 
         if has_renal:
             criteria.append(f"Renal clearance compromise ({renal.description})")
-        if has_sepsis:
-            criteria.append(f"Concurrent sepsis trigger ({sepsis.description})")
+        if screen_positive:
+            criteria.append(f"Positive SIRS/lactate screen in the same window ({sirs.description})")
         if has_hemo:
-            criteria.append(f"Concurrent renal hypoperfusion trigger ({hemo.description})")
+            criteria.append(f"Hypotension in the same window ({hemo.description})")
 
         # AKI with identified hemodynamic or septic driver, or intrinsic severe AKI (grade >= 2)
-        if renal is not None and renal.grade >= 2:
-            conf = "HIGH" if (has_sepsis or has_hemo or renal.grade >= 3) else "MODERATE"
+        if renal is not None and renal.at_least(2):
+            conf = "HIGH" if (screen_positive or has_hemo or renal.at_least(3)) else "MODERATE"
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence=conf,
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Stop all nephrotoxic medications, optimize renal perfusion pressure (target MAP >= 65-70), maintain strict hourly Foley urine output monitoring, urgent nephrology consult for potential RRT.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
-        elif has_renal and (has_sepsis or has_hemo):
+        elif has_renal and (screen_positive or has_hemo):
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Early renal protection: Avoid contrast exposure, check serum electrolytes (potassium/acidosis surveillance), ensure adequate volume resuscitation.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="MONITOR"
             )
 
@@ -238,19 +233,16 @@ class AKIPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Routine renal surveillance.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class MOFPattern(BasePattern):
-    """
-    Multiple Organ Failure (MOF / MODS):
-    Simultaneous dysfunction in >= 3 organ systems with injury grade >= 2.
-    """
+class MultiSystemDysfunctionPattern(BasePattern):
+    """Two or more of the six SOFA-style systems at grade 2 or above. Risk factors and metabolic derangements do not count, and systems that could not be assessed are not counted either way."""
 
     def __init__(self):
-        super().__init__(name="Multiple Organ Failure (MOF/MODS)")
+        super().__init__(name="Multi-system dysfunction (SOFA-style systems)")
 
     def evaluate(
         self,
@@ -260,10 +252,16 @@ class MOFPattern(BasePattern):
         criteria: List[str] = []
         failing_organs = []
 
-        for name, assessment in organ_assessments.items():
-            if assessment.grade >= 2:
+        # SOFA systems only. Counting all eleven detectors meant obesity,
+        # hyperglycemia and chronic anemia added up to "critical multi-organ
+        # failure"; 158 of the 952 baseline MOF-IMMEDIATE patients had fewer
+        # than three SOFA systems at grade >= 2. Systems that could not be
+        # assessed are not counted in either direction.
+        for name in SOFA_SYSTEMS:
+            assessment = organ_assessments.get(name)
+            if assessment is not None and assessment.at_least(2):
                 failing_organs.append(name)
-                criteria.append(f"{name}: Grade {assessment.grade} failure ({assessment.description})")
+                criteria.append(f"{name}: Grade {assessment.grade} ({assessment.description})")
 
         # >= 3 failing organs -> Critical MOF
         if len(failing_organs) >= 3:
@@ -272,7 +270,7 @@ class MOFPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation=f"Critical Multi-Organ Failure ({len(failing_organs)} organs involved: {', '.join(failing_organs)}). Immediate intensivist bedside conference, invasive hemodynamic monitoring, advanced life support bundle.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif len(failing_organs) == 2:
@@ -281,7 +279,7 @@ class MOFPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation=f"Bi-organ dysfunction detected ({', '.join(failing_organs)}). Aggressive intervention required to prevent progression into tertiary organ collapse.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -290,19 +288,16 @@ class MOFPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No multi-organ failure detected.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class NeuroRespiratoryPattern(BasePattern):
-    """
-    Neuro-Respiratory Syndrome:
-    Depressed consciousness (GCS <= 12) coupled with pulmonary insufficiency -> Extreme aspiration risk.
-    """
+class ReducedConsciousnessRespiratoryPattern(BasePattern):
+    """Low recorded GCS alongside a respiratory flag. Airway, ventilation and sedation status are not in this data."""
 
     def __init__(self):
-        super().__init__(name="Neuro-Respiratory Syndrome & Aspiration Risk")
+        super().__init__(name="Reduced consciousness with respiratory compromise")
 
     def evaluate(
         self,
@@ -313,22 +308,22 @@ class NeuroRespiratoryPattern(BasePattern):
         neuro = organ_assessments.get("Neurological")
         resp = organ_assessments.get("Respiratory")
 
-        has_neuro = neuro is not None and neuro.grade >= 2
-        has_resp = resp is not None and resp.grade >= 1
+        has_neuro = neuro is not None and neuro.at_least(2)
+        has_resp = resp is not None and resp.at_least(1)
 
         if has_neuro:
-            criteria.append(f"Depressed central airway control ({neuro.description})")
+            criteria.append(f"Reduced recorded consciousness ({neuro.description})")
         if has_resp:
-            criteria.append(f"Active pulmonary compromise ({resp.description})")
+            criteria.append(f"Respiratory flag in the same window ({resp.description})")
 
         if neuro is not None and neuro.grade == 3:  # GCS <= 8
-            criteria.append("Absolute loss of gag/cough airway protection reflex (GCS <= 8)")
+            criteria.append("Recorded GCS <= 8; airway and sedation status are not in this data")
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Immediate airway protection: Endotracheal intubation indicated to secure airway and prevent catastrophic aspiration pneumonitis.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif has_neuro and has_resp:
@@ -337,7 +332,7 @@ class NeuroRespiratoryPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Elevate head of bed to 30-45 degrees, place NGT on decompression, airway equipment at bedside on standby, frequent GCS re-evaluation.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -346,20 +341,16 @@ class NeuroRespiratoryPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Airway protective reflexes preserved.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class CardiogenicShockPattern(BasePattern):
-    """
-    Cardiogenic Shock Syndrome:
-    Pump failure characterized by systemic hypoperfusion (MAP < 65), narrow pulse pressure (<= 30 mmHg),
-    and hydrostatic pulmonary congestion.
-    """
+class NarrowPulsePressureHypotensionPattern(BasePattern):
+    """Hypotension or an elevated shock index with a narrow pulse pressure and/or a respiratory flag. Bleeding, dehydration and cardiac causes cannot be separated here."""
 
     def __init__(self):
-        super().__init__(name="Cardiogenic Shock")
+        super().__init__(name="Hypotension with narrow pulse pressure")
 
     def evaluate(
         self,
@@ -373,7 +364,7 @@ class CardiogenicShockPattern(BasePattern):
         sbp = vitals.get('sbp_min') or vitals.get('sbp_mean') or vitals.get('sbp')
         dbp = vitals.get('dbp_min') or vitals.get('dbp_mean') or vitals.get('dbp')
         pulse_press = vitals.get('pulse_pressure')
-        si = vitals.get('shock_index_max') or vitals.get('shock_index')
+        si = vitals.get('shock_index') or vitals.get('shock_index_max')
 
         def to_f(val):
             try:
@@ -389,20 +380,20 @@ class CardiogenicShockPattern(BasePattern):
         if pulse_press is None and sbp is not None and dbp is not None:
             pulse_press = sbp - dbp
 
-        cfg = PATTERN_CONFIG['cardiogenic_shock']
-        has_hypotension = hemo is not None and hemo.grade >= 1
+        cfg = PATTERN_CONFIG['narrow_pulse_pressure']
+        has_hypotension = hemo is not None and hemo.at_least(1)
         has_narrow_pp = pulse_press is not None and pulse_press <= cfg['pulse_pressure_cutoff']
         has_elevated_si = si is not None and si >= cfg['shock_index_cutoff']
-        has_pulmonary_congestion = resp is not None and resp.grade >= cfg['min_resp_grade']
+        has_pulmonary_congestion = resp is not None and resp.at_least(cfg['min_resp_grade'])
 
         if has_hypotension:
-            criteria.append(f"Systemic hypoperfusion present ({hemo.description})")
+            criteria.append(f"Hemodynamic flag present ({hemo.description})")
         if has_narrow_pp:
-            criteria.append(f"Narrow pulse pressure ({pulse_press:.1f} mmHg <= {cfg['pulse_pressure_cutoff']} mmHg; stroke volume depletion)")
+            criteria.append(f"Narrow pulse pressure ({pulse_press:.1f} mmHg <= {cfg['pulse_pressure_cutoff']} mmHg; narrow pulse pressure)")
         if has_elevated_si:
             criteria.append(f"Elevated shock index ({si:.2f} >= {cfg['shock_index_cutoff']})")
         if has_pulmonary_congestion:
-            criteria.append(f"Concurrent pulmonary congestion/dysfunction ({resp.description})")
+            criteria.append(f"Respiratory flag in the same window ({resp.description})")
 
         # Full pattern: Hypotension + Narrow Pulse Pressure + Pulmonary Involvement
         if has_hypotension and has_narrow_pp and has_pulmonary_congestion:
@@ -411,7 +402,7 @@ class CardiogenicShockPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Urgent bedside echocardiography / POCUS; initiate inotropic support (dobutamine/milrinone); avoid excessive fluid boluses; consider cardiology consult for mechanical circulatory support (IABP/Impella).",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif (has_hypotension or has_elevated_si) and (has_narrow_pp or has_pulmonary_congestion):
@@ -420,7 +411,7 @@ class CardiogenicShockPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Suspected cardiogenic hypoperfusion: Perform focused cardiac ultrasound, track troponin and BNP, cautious fluid challenge only under dynamic monitoring.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -429,19 +420,16 @@ class CardiogenicShockPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No overt cardiogenic shock profile.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class HemorrhagicShockPattern(BasePattern):
-    """
-    Hemorrhagic / Hypovolemic Shock:
-    Acute blood loss characterized by severe anemia, acute tachycardia, and vasomotor collapse.
-    """
+class AnemiaHypotensionPattern(BasePattern):
+    """Low hemoglobin with hypotension and/or tachycardia. There is no bleeding source, hemoglobin change or trauma record, so acute hemorrhage is not established."""
 
     def __init__(self):
-        super().__init__(name="Hemorrhagic / Hypovolemic Shock")
+        super().__init__(name="Anemia with hypotension and/or tachycardia")
 
     def evaluate(
         self,
@@ -455,7 +443,7 @@ class HemorrhagicShockPattern(BasePattern):
         hgb = vitals.get('hemoglobin_min') or vitals.get('hemoglobin_mean') or vitals.get('hemoglobin')
         hr = vitals.get('heartrate_max') or vitals.get('heartrate_mean') or vitals.get('heartrate')
         map_val = vitals.get('meanbp_min') or vitals.get('meanbp_mean') or vitals.get('meanbp')
-        si = vitals.get('shock_index_max') or vitals.get('shock_index')
+        si = vitals.get('shock_index') or vitals.get('shock_index_max')
 
         def to_f(v):
             try: return float(v) if v is not None else None
@@ -466,17 +454,17 @@ class HemorrhagicShockPattern(BasePattern):
         map_val = to_f(map_val)
         si = to_f(si)
 
-        cfg = PATTERN_CONFIG['hemorrhagic_shock']
-        is_anemic = (hgb is not None and hgb < cfg['hgb_cutoff']) or (hemat is not None and hemat.grade >= 2)
-        is_hypotensive = (map_val is not None and map_val < cfg['map_cutoff']) or (hemo is not None and hemo.grade >= 1)
+        cfg = PATTERN_CONFIG['anemia_hypotension']
+        is_anemic = (hgb is not None and hgb < cfg['hgb_cutoff']) or (hemat is not None and hemat.at_least(2))
+        is_hypotensive = (map_val is not None and map_val < cfg['map_cutoff']) or (hemo is not None and hemo.at_least(1))
         is_tachycardic = (hr is not None and hr >= cfg['hr_cutoff']) or (si is not None and si >= cfg['shock_index_cutoff'])
 
         if is_anemic:
-            criteria.append(f"Significant anemia / blood loss marker (Hgb {hgb if hgb is not None else 'N/A'} < {cfg['hgb_cutoff']} g/dL)")
+            criteria.append(f"Low hemoglobin (Hgb {hgb if hgb is not None else 'N/A'} < {cfg['hgb_cutoff']} g/dL)")
         if is_hypotensive:
-            criteria.append(f"Perfusion failure / hypotension (MAP {map_val if map_val is not None else 'N/A'} < {cfg['map_cutoff']} mmHg)")
+            criteria.append(f"Hypotension (MAP {map_val if map_val is not None else 'N/A'} < {cfg['map_cutoff']} mmHg)")
         if is_tachycardic:
-            criteria.append(f"Compensatory tachycardia / high shock index (HR {hr if hr is not None else 'N/A'} >= {cfg['hr_cutoff']} bpm)")
+            criteria.append(f"Tachycardia and/or high shock index (HR {hr if hr is not None else 'N/A'} >= {cfg['hr_cutoff']} bpm)")
 
         if is_anemic and is_hypotensive and is_tachycardic:
             return PatternMatch(
@@ -484,7 +472,7 @@ class HemorrhagicShockPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Activate Massive Transfusion Protocol (1:1:1 PRBC:FFP:Platelets); administer Tranexamic Acid (TXA 1g IV); urgent surgical/endoscopic source control; warm fluids to prevent lethal triad.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif is_anemic and (is_hypotensive or is_tachycardic):
@@ -493,7 +481,7 @@ class HemorrhagicShockPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="High risk of occult hemorrhage: Type and crossmatch 2 units PRBCs, serial Hgb every 2-4h, search for gastrointestinal, retroperitoneal, or surgical bleeding site.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -502,19 +490,16 @@ class HemorrhagicShockPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No overt hemorrhagic shock pattern.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class DICPattern(BasePattern):
-    """
-    Disseminated Intravascular Coagulation (DIC):
-    Consumptive coagulopathy with microvascular thrombosis and bleeding risk (ISTH criteria).
-    """
+class ThrombocytopeniaCoagulopathyPattern(BasePattern):
+    """Low platelets with a prolonged INR or PTT and another raised flag. Without D-dimer, fibrinogen, prothrombin time and a medication list, no DIC score is possible."""
 
     def __init__(self):
-        super().__init__(name="Disseminated Intravascular Coagulation (DIC)")
+        super().__init__(name="Thrombocytopenia with coagulopathy")
 
     def evaluate(
         self,
@@ -523,7 +508,7 @@ class DICPattern(BasePattern):
     ) -> PatternMatch:
         criteria: List[str] = []
         coag = organ_assessments.get("Coagulation")
-        sepsis = organ_assessments.get("Sepsis")
+        sirs = organ_assessments.get("SIRS/Lactate Screen")
 
         plt = vitals.get('platelets_min') or vitals.get('platelets_mean') or vitals.get('platelets')
         inr = vitals.get('inr_max') or vitals.get('inr_mean') or vitals.get('inr')
@@ -537,17 +522,17 @@ class DICPattern(BasePattern):
         inr = to_f(inr)
         ptt = to_f(ptt)
 
-        cfg = PATTERN_CONFIG['dic']
-        has_thrombocytopenia = (plt is not None and plt < cfg['plt_cutoff']) or (coag is not None and coag.grade >= 2)
+        cfg = PATTERN_CONFIG['thrombocytopenia_coagulopathy']
+        has_thrombocytopenia = (plt is not None and plt < cfg['plt_cutoff']) or (coag is not None and coag.at_least(2))
         has_prolonged_coags = (inr is not None and inr >= cfg['inr_cutoff']) or (ptt is not None and ptt >= cfg['ptt_cutoff'])
-        has_trigger = (sepsis is not None and sepsis.grade >= 1) or any(a.grade >= 2 for a in organ_assessments.values())
+        has_trigger = (sirs is not None and sirs.at_least(1)) or any(a.at_least(2) for a in organ_assessments.values())
 
         if has_thrombocytopenia:
-            criteria.append(f"Platelet consumption (Platelets {plt if plt is not None else 'N/A'} < {cfg['plt_cutoff']} x10^9/L)")
+            criteria.append(f"Low platelets (Platelets {plt if plt is not None else 'N/A'} < {cfg['plt_cutoff']} x10^9/L)")
         if has_prolonged_coags:
-            criteria.append(f"Clotting factor consumption (INR {inr if inr is not None else 'N/A'}, PTT {ptt if ptt is not None else 'N/A'} s)")
+            criteria.append(f"Prolonged clotting times (INR {inr if inr is not None else 'N/A'}, PTT {ptt if ptt is not None else 'N/A'} s)")
         if has_trigger:
-            criteria.append("Underlying pro-inflammatory / tissue factor trigger present (Sepsis / MOF)")
+            criteria.append("Another system also flagged in the same window (a broad condition, not an established cause)")
 
         if has_thrombocytopenia and has_prolonged_coags and has_trigger:
             return PatternMatch(
@@ -555,7 +540,7 @@ class DICPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Treat underlying etiology aggressively; check fibrinogen, D-dimer, peripheral smear; transfuse cryoprecipitate if fibrinogen < 150 mg/dL, platelets if < 50k with active bleeding.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif has_thrombocytopenia and has_prolonged_coags:
@@ -564,7 +549,7 @@ class DICPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Consumptive coagulopathy suspected: Serial coagulation panels, monitor for microvascular bleeding or thrombosis, avoid unnecessary invasive instrumentation.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -573,19 +558,16 @@ class DICPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No overt DIC pattern detected.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class DeliriumPattern(BasePattern):
-    """
-    Delirium & Acute Brain Dysfunction:
-    Fluctuating altered mental status, encephalopathy, or acute subcoma cognitive decline.
-    """
+class ReducedConsciousnessPattern(BasePattern):
+    """Recorded GCS between 9 and 14. That alone is not delirium: there is no CAM-ICU, RASS, sedation record or evidence of fluctuation."""
 
     def __init__(self):
-        super().__init__(name="Delirium & Acute Brain Dysfunction")
+        super().__init__(name="Reduced consciousness (GCS 9-14)")
 
     def evaluate(
         self,
@@ -601,14 +583,14 @@ class DeliriumPattern(BasePattern):
             except: return None
 
         gcs = to_f(gcs)
-        cfg = PATTERN_CONFIG['delirium']
+        cfg = PATTERN_CONFIG['reduced_consciousness']
 
-        # Delirium is characterized by mild-to-moderate encephalopathy (GCS 9-14) rather than deep unarousable coma (GCS <= 8)
+        # GCS 9-14 only. Delirium needs a validated assessment this data does not have.
         is_altered = (gcs is not None and cfg['gcs_min'] <= gcs <= cfg['gcs_max']) or \
                      (neuro is not None and neuro.grade in [1, 2])
 
         if is_altered:
-            criteria.append(f"Altered mental status / sub-coma cognitive fluctuation (GCS {gcs if gcs is not None else 'documented'})")
+            criteria.append(f"Reduced recorded consciousness (GCS {gcs if gcs is not None else 'documented'})")
 
         if is_altered:
             return PatternMatch(
@@ -616,7 +598,7 @@ class DeliriumPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Initiate ICU Delirium Bundle (ABCDEF): CAM-ICU screening, reorientation, optimize sleep-wake cycle, avoid benzodiazepines/anticholinergics, early mobility, assess for underlying pain or infection.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="MONITOR"
             )
 
@@ -625,19 +607,16 @@ class DeliriumPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Neurological status consistent with baseline or deep sedation.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class RefractoryShockPattern(BasePattern):
-    """
-    Refractory Vasodilatory / Septic Shock:
-    Persistent hypotension requiring escalating vasopressor support with elevated cellular dysoxia.
-    """
+class HypotensionWithVasopressorPattern(BasePattern):
+    """Vasopressor support recorded in the window together with a low MAP and/or raised lactate. Doses, fluids and timing are unknown, so refractoriness cannot be judged."""
 
     def __init__(self):
-        super().__init__(name="Refractory Vasodilatory Shock")
+        super().__init__(name="Hypotension recorded with vasopressor support")
 
     def evaluate(
         self,
@@ -659,34 +638,34 @@ class RefractoryShockPattern(BasePattern):
         map_val = to_f(map_val)
         lactate = to_f(lactate)
 
-        cfg = PATTERN_CONFIG['refractory_shock']
+        cfg = PATTERN_CONFIG['hypotension_vasopressor']
         on_vasopressors = vaso is not None and vaso >= 1.0
-        has_hypotension = (map_val is not None and map_val < cfg['map_cutoff']) or (hemo is not None and hemo.grade >= 2)
-        has_dysoxia = lactate is not None and lactate >= cfg['lactate_cutoff']
+        has_hypotension = (map_val is not None and map_val < cfg['map_cutoff']) or (hemo is not None and hemo.at_least(2))
+        has_high_lactate = lactate is not None and lactate >= cfg['lactate_cutoff']
 
         if on_vasopressors:
-            criteria.append("Active continuous vasopressor infusion in progress")
+            criteria.append("Vasopressor support recorded in the window (drug, dose and timing unknown)")
         if has_hypotension:
-            criteria.append(f"Persistent failure to maintain target MAP (MAP {map_val if map_val is not None else 'N/A'} < {cfg['map_cutoff']} mmHg)")
-        if has_dysoxia:
-            criteria.append(f"Ongoing cellular dysoxia (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_cutoff']} mmol/L)")
+            criteria.append(f"Low recorded MAP (MAP {map_val if map_val is not None else 'N/A'} < {cfg['map_cutoff']} mmHg)")
+        if has_high_lactate:
+            criteria.append(f"Raised lactate (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_cutoff']} mmol/L)")
 
-        if on_vasopressors and (has_hypotension or has_dysoxia):
+        if on_vasopressors and (has_hypotension or has_high_lactate):
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Start second-line vasopressor (Vasopressin 0.03 units/min non-titrated); start stress-dose IV hydrocortisone (200 mg/day); perform bedside echocardiogram to evaluate RV strain and cardiac output; consider Angiotensin II.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
-        elif has_hypotension and has_dysoxia:
+        elif has_hypotension and has_high_lactate:
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Unresponsive shock state: Ensure adequate intravascular volume repletion, titrate norepinephrine infusion, place arterial line for continuous arterial blood pressure monitoring.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -695,19 +674,16 @@ class RefractoryShockPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No evidence of refractory shock state.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class Type1RespiratoryFailurePattern(BasePattern):
-    """
-    Type 1 (Hypoxemic) Respiratory Failure:
-    Failure of oxygenation without carbon dioxide retention (PaO2 < 60 mmHg or SaO2 < 90% with PaCO2 <= 45 mmHg).
-    """
+class HypoxemiaWithoutHypercapniaPattern(BasePattern):
+    """Low PaO2 or SaO2 without a raised PaCO2. The values are window extremes and may not come from one blood gas."""
 
     def __init__(self):
-        super().__init__(name="Type 1 (Hypoxemic) Respiratory Failure")
+        super().__init__(name="Hypoxemia without hypercapnia")
 
     def evaluate(
         self,
@@ -729,16 +705,16 @@ class Type1RespiratoryFailurePattern(BasePattern):
         sao2 = to_f(sao2)
         paco2 = to_f(paco2)
 
-        cfg = PATTERN_CONFIG['type1_resp_failure']
+        cfg = PATTERN_CONFIG['hypoxemia_no_hypercapnia']
         is_hypoxemic = (pao2 is not None and pao2 < cfg['pao2_cutoff']) or \
                        (sao2 is not None and sao2 < cfg['sao2_cutoff']) or \
-                       (resp is not None and resp.grade >= 2)
+                       (resp is not None and resp.at_least(2))
         is_normo_or_hypocapnic = paco2 is None or paco2 <= cfg['paco2_max']
 
         if is_hypoxemic:
-            criteria.append(f"Severe hypoxemic gas exchange failure (PaO2 {pao2 if pao2 else 'N/A'}, SaO2 {sao2 if sao2 else 'N/A'}%)")
+            criteria.append(f"Low recorded oxygen value (PaO2 {pao2 if pao2 else 'N/A'}, SaO2 {sao2 if sao2 else 'N/A'}%)")
         if is_normo_or_hypocapnic and paco2 is not None:
-            criteria.append(f"Non-hypercapnic alveolar ventilation (PaCO2 {paco2:.1f} mmHg <= {cfg['paco2_max']} mmHg)")
+            criteria.append(f"PaCO2 not raised (PaCO2 {paco2:.1f} mmHg <= {cfg['paco2_max']} mmHg)")
 
         if is_hypoxemic and is_normo_or_hypocapnic:
             return PatternMatch(
@@ -746,7 +722,7 @@ class Type1RespiratoryFailurePattern(BasePattern):
                 detected=True,
                 confidence="HIGH" if pao2 is not None else "MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Escalate oxygen therapy: High-Flow Nasal Cannula (HFNC) or trial of CPAP; investigate V/Q mismatch causes (pneumonia, pulmonary embolism, atelectasis); prepare for lung-protective mechanical ventilation if deteriorating.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
 
@@ -755,19 +731,16 @@ class Type1RespiratoryFailurePattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Oxygenation within acceptable clinical thresholds.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class Type2RespiratoryFailurePattern(BasePattern):
-    """
-    Type 2 (Hypercapnic / Ventilatory Pump) Respiratory Failure:
-    Failure of ventilation characterized by CO2 retention (PaCO2 > 50 mmHg) and acute respiratory acidemia.
-    """
+class HypercapniaAcidemiaPattern(BasePattern):
+    """Raised PaCO2 with a low pH. The values are window extremes and may not come from one blood gas, and baseline CO2 is unknown."""
 
     def __init__(self):
-        super().__init__(name="Type 2 (Hypercapnic) Respiratory Failure")
+        super().__init__(name="Hypercapnia with acidemia")
 
     def evaluate(
         self,
@@ -786,14 +759,14 @@ class Type2RespiratoryFailurePattern(BasePattern):
         paco2 = to_f(paco2)
         ph = to_f(ph)
 
-        cfg = PATTERN_CONFIG['type2_resp_failure']
+        cfg = PATTERN_CONFIG['hypercapnia_acidemia']
         has_hypercapnia = paco2 is not None and paco2 >= cfg['paco2_cutoff']
         has_acidemia = ph is not None and ph < cfg['ph_cutoff']
 
         if has_hypercapnia:
-            criteria.append(f"Alveolar hypoventilation / CO2 retention (PaCO2 {paco2:.1f} mmHg >= {cfg['paco2_cutoff']} mmHg)")
+            criteria.append(f"Raised PaCO2 (PaCO2 {paco2:.1f} mmHg >= {cfg['paco2_cutoff']} mmHg)")
         if has_acidemia:
-            criteria.append(f"Acute respiratory acidemia (pH {ph:.2f} < {cfg['ph_cutoff']})")
+            criteria.append(f"Low pH (pH {ph:.2f} < {cfg['ph_cutoff']})")
 
         if has_hypercapnia and has_acidemia:
             return PatternMatch(
@@ -801,7 +774,7 @@ class Type2RespiratoryFailurePattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Immediate non-invasive ventilation (BiPAP/NIV) trial if cooperative; assess for airway obstruction, COPD exacerbation, or central hypoventilation; prepare for urgent endotracheal intubation if sensorium declines.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif has_hypercapnia:
@@ -810,7 +783,7 @@ class Type2RespiratoryFailurePattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Chronic or compensated hypercapnia: Serial ABG monitoring, evaluate bronchodilator response, avoid excessive unmonitored oxygen that blunts respiratory drive.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -819,19 +792,16 @@ class Type2RespiratoryFailurePattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No evidence of hypercapnic ventilatory pump failure.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class HepatorenalSyndromePattern(BasePattern):
-    """
-    Hepatorenal Syndrome (HRS-AKI):
-    Acute kidney injury occurring in the setting of severe hepatic dysfunction.
-    """
+class CombinedHepaticRenalPattern(BasePattern):
+    """Hepatic and renal flags together. Hepatorenal syndrome is a diagnosis of exclusion in cirrhosis and none of its exclusions can be checked here."""
 
     def __init__(self):
-        super().__init__(name="Hepatorenal Syndrome (HRS-AKI)")
+        super().__init__(name="Combined hepatic and renal dysfunction")
 
     def evaluate(
         self,
@@ -843,22 +813,22 @@ class HepatorenalSyndromePattern(BasePattern):
         renal = organ_assessments.get("Renal")
         hemo = organ_assessments.get("Hemodynamic")
 
-        has_liver_injury = hep is not None and hep.grade >= 2
-        has_renal_injury = renal is not None and renal.grade >= 2
+        has_liver_injury = hep is not None and hep.at_least(2)
+        has_renal_injury = renal is not None and renal.at_least(2)
 
         if has_liver_injury:
-            criteria.append(f"Moderate-to-severe hepatic failure present ({hep.description})")
+            criteria.append(f"Hepatic flag present ({hep.description})")
         if has_renal_injury:
-            criteria.append(f"Acute kidney injury present ({renal.description})")
+            criteria.append(f"Renal dysfunction flag present ({renal.description})")
 
         if has_liver_injury and has_renal_injury:
-            confidence = "HIGH" if (hemo is None or hemo.grade < 3) else "MODERATE"
+            confidence = "HIGH" if (hemo is None or not hemo.at_least(3)) else "MODERATE"
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence=confidence,
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Manage as HRS-AKI: Discontinue all diuretics and nephrotoxic drugs; initiate IV Albumin volume expansion (1 g/kg, max 100g/day); start Terlipressin or Norepinephrine infusion; nephrology and transplant hepatology consult.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
 
@@ -867,19 +837,16 @@ class HepatorenalSyndromePattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No combined hepatorenal failure syndrome detected.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class PostoperativeDeteriorationPattern(BasePattern):
-    """
-    Post-Operative Acute Deterioration:
-    Acute physiological decompensation in a patient newly admitted from OR, PACU, or Recovery Room.
-    """
+class SurgicalAdmissionInstabilityPattern(BasePattern):
+    """A surgical admission pathway (operating room, PACU or recovery) with physiological instability in the same window."""
 
     def __init__(self):
-        super().__init__(name="Post-Operative Deterioration")
+        super().__init__(name="Physiological instability after surgical admission")
 
     def evaluate(
         self,
@@ -902,24 +869,24 @@ class PostoperativeDeteriorationPattern(BasePattern):
         hemat = organ_assessments.get("Hematologic")
 
         has_instability = any(
-            a is not None and a.grade >= 1
+            a is not None and a.at_least(1)
             for a in [hemo, resp, hemat]
         )
 
         if is_surgical:
             criteria.append("Post-surgical admission pathway (OR / PACU / SICU / Recovery)")
         if has_instability:
-            criteria.append("Acute postoperative physiological instability detected")
+            criteria.append("Physiological instability in the same window")
 
         if is_surgical and has_instability:
-            max_g = max((a.grade for a in [hemo, resp, hemat] if a is not None), default=0)
+            max_g = max((a.grade for a in [hemo, resp, hemat] if a is not None and a.grade is not None), default=0)
             conf = "HIGH" if max_g >= 2 else "MODERATE"
             return PatternMatch(
                 pattern_name=self.name,
                 detected=True,
                 confidence=conf,
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Urgent surgical bedside re-evaluation: Rule out occult postoperative hemorrhage, check surgical site/drains, ensure reversal of residual neuromuscular blockade, obtain portable chest radiograph.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT" if max_g >= 2 else "MONITOR"
             )
 
@@ -928,19 +895,16 @@ class PostoperativeDeteriorationPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No acute post-operative deterioration detected.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
 class SevereAcidemiaPattern(BasePattern):
-    """
-    Severe Acidemia & Metabolic Crisis:
-    Critical systemic acidemia (pH < 7.20) leading to myocardial depression and vascular paresis.
-    """
+    """pH below the severe cutoff, with or without a raised lactate. The cause is not in this data."""
 
     def __init__(self):
-        super().__init__(name="Severe Acidemia & Metabolic Crisis")
+        super().__init__(name="Severe acidemia")
 
     def evaluate(
         self,
@@ -964,9 +928,9 @@ class SevereAcidemiaPattern(BasePattern):
         is_metab_grade3 = metab is not None and metab.grade == 3
 
         if is_severe_ph:
-            criteria.append(f"Critical acidemia (pH {ph:.2f} < {cfg['ph_cutoff']}; myocardial depression risk)")
+            criteria.append(f"Severe acidemia (pH {ph:.2f} < {cfg['ph_cutoff']}; severe cutoff)")
         if lactate is not None and lactate >= 4.0:
-            criteria.append(f"Concurrent lactic acidosis component (Lactate {lactate:.1f} mmol/L)")
+            criteria.append(f"Raised lactate in the same window (Lactate {lactate:.1f} mmol/L)")
 
         if is_severe_ph or is_metab_grade3:
             return PatternMatch(
@@ -974,7 +938,7 @@ class SevereAcidemiaPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Critical metabolic stabilization: Maintain alveolar ventilation to blow off CO2, correct severe hypoperfusion, evaluate emergent continuous veno-venous hemodiafiltration (CVVHDF), consider IV buffer therapy if pH < 7.15 and refractory.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
 
@@ -983,19 +947,16 @@ class SevereAcidemiaPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="Acid-base status above severe acidemia critical cutoff.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 
 
-class HyperosmolarCrisisPattern(BasePattern):
-    """
-    Hyperosmolar Crisis / Diabetic Ketoacidosis (DKA/HHS):
-    Severe acute dysglycemia with dehydration and metabolic decompensation.
-    """
+class HyperglycemiaAcidemiaPattern(BasePattern):
+    """Marked hyperglycemia with acidemia and/or hypernatremia. Without ketones, bicarbonate, anion gap and osmolality this is not DKA or a hyperosmolar state."""
 
     def __init__(self):
-        super().__init__(name="Hyperosmolar Crisis / DKA")
+        super().__init__(name="Hyperglycemia with acidemia and/or hypernatremia")
 
     def evaluate(
         self,
@@ -1015,7 +976,7 @@ class HyperosmolarCrisisPattern(BasePattern):
         ph = to_f(ph)
         na = to_f(na)
 
-        cfg = PATTERN_CONFIG['hyperosmolar_crisis']
+        cfg = PATTERN_CONFIG['hyperglycemia_acidemia']
         is_marked_hyperglycemia = glu is not None and glu >= cfg['glucose_cutoff']
         has_acidosis = ph is not None and ph < 7.30
         has_hypernatremia = na is not None and na >= 145.0
@@ -1023,9 +984,9 @@ class HyperosmolarCrisisPattern(BasePattern):
         if is_marked_hyperglycemia:
             criteria.append(f"Marked hyperglycemia (Glucose {glu:.0f} mg/dL >= {cfg['glucose_cutoff']} mg/dL)")
         if has_acidosis:
-            criteria.append(f"Metabolic acidosis / DKA trigger (pH {ph:.2f} < 7.30)")
+            criteria.append(f"Low pH (pH {ph:.2f} < 7.30)")
         if has_hypernatremia:
-            criteria.append(f"Hyperosmolar dehydration marker (Sodium {na:.1f} mmol/L)")
+            criteria.append(f"Raised sodium (Sodium {na:.1f} mmol/L)")
 
         if is_marked_hyperglycemia and (has_acidosis or has_hypernatremia):
             return PatternMatch(
@@ -1033,7 +994,7 @@ class HyperosmolarCrisisPattern(BasePattern):
                 detected=True,
                 confidence="HIGH",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="DKA / HHS Protocol: Check serum ketones and effective osmolality; aggressive isotonic fluid resuscitation (1-1.5 L/hr NS initially); check potassium before starting regular insulin infusion (0.1 U/kg/h); monitor glucose hourly.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="IMMEDIATE"
             )
         elif is_marked_hyperglycemia:
@@ -1042,7 +1003,7 @@ class HyperosmolarCrisisPattern(BasePattern):
                 detected=True,
                 confidence="MODERATE",
                 diagnostic_criteria_met=criteria,
-                clinical_recommendation="Severe hyperglycemia: Check beta-hydroxybutyrate and urine ketones, titrate intravenous insulin protocol, monitor electrolytes and fluid balance.",
+                clinical_recommendation=flag_for_review(self.name, "; ".join(criteria)),
                 urgency_tier="URGENT"
             )
 
@@ -1051,7 +1012,7 @@ class HyperosmolarCrisisPattern(BasePattern):
             detected=False,
             confidence="NONE",
             diagnostic_criteria_met=[],
-            clinical_recommendation="No overt hyperosmolar or ketoacidotic crisis detected.",
+            clinical_recommendation=no_flag(self.name),
             urgency_tier="ROUTINE"
         )
 

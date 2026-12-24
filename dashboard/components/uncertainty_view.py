@@ -2,7 +2,7 @@
 ICU Guard v5.0 — Uncertainty View Component
 ============================================
 Renders the full UncertaintyReport as an interactive visual panel:
-- Reliability tier badge (RELIABLE / CAUTION / HIGH_UNCERTAINTY)
+- Reliability tier badge (LOWER_UNCERTAINTY_HEURISTIC / CAUTION / HIGH_UNCERTAINTY)
 - Composite, Epistemic, Aleatoric and OOD score gauges (Plotly)
 - Per-target confidence interval bars
 - Clinical advisory callout
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 # Tier colours
 _TIER_META: dict[str, dict] = {
-    "RELIABLE":         {"color": "#22c55e", "bg": "rgba(34,197,94,0.12)",  "icon": "verified"},
+    "LOWER_UNCERTAINTY_HEURISTIC":         {"color": "#22c55e", "bg": "rgba(34,197,94,0.12)",  "icon": "verified"},
     "CAUTION":          {"color": "#eab308", "bg": "rgba(234,179,8,0.12)",  "icon": "warning"},
     "HIGH_UNCERTAINTY": {"color": "#ef4444", "bg": "rgba(239,68,68,0.12)",  "icon": "gpp_bad"},
 }
@@ -28,17 +28,17 @@ def render_uncertainty_view(uncertainty: "UncertaintyReport | Any | None") -> No
     if hasattr(uncertainty, "uncertainty"):
         uncertainty = uncertainty.uncertainty
     with ui.card().classes("w-full").style(
-        "background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px;"
+        "background: #ffffff; border: 1px solid #d5e3e6; border-radius: 12px; padding: 20px;"
     ):
         with ui.row().classes("items-center gap-3 mb-4"):
-            ui.icon("analytics", size="24px").style("color: #8b5cf6;")
-            ui.label("Model Uncertainty & Reliability").style(
-                "color: #f1f5f9; font-size: 16px; font-weight: 700;"
+            ui.icon("analytics", size="24px").style("color: #008c95;")
+            ui.label("Missingness, sensitivity and hand-set margins").style(
+                "color: #0b2530; font-size: 16px; font-weight: 700;"
             )
 
         if not uncertainty:
             ui.label("Uncertainty report unavailable.").style(
-                "color: #64748b; font-style: italic;"
+                "color: #5a6b73; font-style: italic;"
             )
             return
 
@@ -54,36 +54,36 @@ def render_uncertainty_view(uncertainty: "UncertaintyReport | Any | None") -> No
                 ui.label(uncertainty.reliability_tier.replace("_", " ")).style(
                     f"color: {tier_meta['color']}; font-size: 16px; font-weight: 700;"
                 )
-                ui.label("Reliability Assessment").style(
-                    "color: #94a3b8; font-size: 12px;"
+                ui.label("Not a reliability claim — margins are hand-set offsets").style(
+                    "color: #5a6b73; font-size: 12px;"
                 )
 
         # ── Score Grid ─────────────────────────────────────────────────────────
         with ui.grid(columns=4).classes("w-full gap-3 mb-4"):
             _score_tile("Composite", uncertainty.composite_uncertainty_score, "#8b5cf6")
-            _score_tile("Epistemic",  uncertainty.epistemic_score,            "#60a5fa")
-            _score_tile("Aleatoric",  uncertainty.aleatoric_score,            "#f472b6")
-            _score_tile("OOD Score",  uncertainty.ood_score,                  "#fb923c")
+            _score_tile("Missingness + shift",  uncertainty.epistemic_score,            "#60a5fa")
+            _score_tile("Score entropy",  uncertainty.aleatoric_score,            "#f472b6")
+            _score_tile("Distance from demo",  uncertainty.ood_score,                  "#fb923c")
 
         # ── Per-Target Intervals ───────────────────────────────────────────────
         if uncertainty.targets:
-            ui.label("Predictive Confidence Intervals (90% conformal)").style(
-                "color: #94a3b8; font-size: 13px; font-weight: 600; margin-bottom: 8px;"
+            ui.label("Approximate margins (hand-set offsets, no coverage guarantee)").style(
+                "color: #5a6b73; font-size: 13px; font-weight: 600; margin-bottom: 8px;"
             )
             for tgt_name, t in uncertainty.targets.items():
                 _render_ci_bar(tgt_name, t)
 
         # ── Clinical Advisory ──────────────────────────────────────────────────
-        ui.separator().style("margin: 16px 0; border-color: #334155;")
+        ui.separator().style("margin: 16px 0; border-color: #d5e3e6;")
         with ui.row().classes("items-start gap-2").style(
-            "background: rgba(139,92,246,0.08); border: 1px solid #8b5cf644; "
+            "background: rgba(0,140,149,0.08); border: 1px solid #008c9544; "
             "padding: 10px 14px; border-radius: 8px;"
         ):
             ui.icon("smart_toy", size="16px").style(
-                "color: #a78bfa; margin-top: 2px; flex-shrink: 0;"
+                "color: #008c95; margin-top: 2px; flex-shrink: 0;"
             )
             ui.label(uncertainty.clinical_advisory).style(
-                "color: #c4b5fd; font-size: 12px; line-height: 1.6;"
+                "color: #334155; font-size: 12px; line-height: 1.6;"
             )
 
 
@@ -97,11 +97,11 @@ def _score_tile(label: str, value: float, color: str) -> None:
         ui.label(f"{pct}%").style(
             f"color: {color}; font-size: 22px; font-weight: 700;"
         )
-        ui.label(label).style("color: #94a3b8; font-size: 11px;")
+        ui.label(label).style("color: #5a6b73; font-size: 11px;")
 
         # Mini progress bar
         with ui.element("div").style(
-            "width: 100%; height: 4px; background: #1e293b; "
+            "width: 100%; height: 4px; background: #ffffff; "
             "border-radius: 2px; margin-top: 6px; overflow: hidden;"
         ):
             ui.element("div").style(
@@ -112,30 +112,30 @@ def _score_tile(label: str, value: float, color: str) -> None:
 
 def _render_ci_bar(name: str, target) -> None:
     """Render a single target confidence interval bar."""
-    lo = int(target.conformal_lower * 100)
-    hi = int(target.conformal_upper * 100)
+    lo = int(target.approx_margin_lower * 100)
+    hi = int(target.approx_margin_upper * 100)
     pt = int(target.point_estimate * 100)
     width = hi - lo
 
     with ui.row().classes("items-center gap-3 mb-2"):
         ui.label(name.capitalize()).style(
-            "color: #cbd5e1; font-size: 12px; font-weight: 600; min-width: 90px;"
+            "color: #334155; font-size: 12px; font-weight: 600; min-width: 90px;"
         )
         # Track
         with ui.element("div").style(
-            "flex: 1; height: 14px; background: #0f172a; border-radius: 7px; "
+            "flex: 1; height: 14px; background: #f4f8f8; border-radius: 7px; "
             "position: relative; overflow: visible;"
         ):
             # CI band
             ui.element("div").style(
                 f"position: absolute; left: {lo}%; width: {width}%; height: 100%; "
-                "background: rgba(99,102,241,0.4); border-radius: 7px;"
+                "background: rgba(0,140,149,0.35); border-radius: 7px;"
             )
             # Point estimate marker
             ui.element("div").style(
                 f"position: absolute; left: calc({pt}% - 3px); top: -3px; "
-                "width: 6px; height: 20px; background: #818cf8; border-radius: 3px;"
+                "width: 6px; height: 20px; background: #008c95; border-radius: 3px;"
             )
         ui.label(f"[{lo}%–{hi}%]").style(
-            "color: #64748b; font-size: 11px; min-width: 80px; text-align: right;"
+            "color: #5a6b73; font-size: 11px; min-width: 80px; text-align: right;"
         )

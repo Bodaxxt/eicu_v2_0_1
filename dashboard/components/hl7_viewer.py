@@ -13,12 +13,12 @@ from typing import Any, Dict, Optional
 from nicegui import ui
 
 FLAG_STYLES = {
-    "HH": "bg-red-950 text-red-400 border border-red-700 font-bold",
-    "LL": "bg-red-950 text-red-400 border border-red-700 font-bold",
-    "H":  "bg-amber-950 text-amber-300 border border-amber-700",
-    "L":  "bg-amber-950 text-amber-300 border border-amber-700",
-    "N":  "bg-emerald-950 text-emerald-400 border border-emerald-800",
-    "U":  "bg-slate-800 text-slate-400 border border-slate-700",
+    "HH": "bg-red-50 text-red-600 border border-red-700 font-bold",
+    "LL": "bg-red-50 text-red-600 border border-red-700 font-bold",
+    "H":  "bg-amber-50 text-amber-700 border border-amber-200",
+    "L":  "bg-amber-50 text-amber-700 border border-amber-200",
+    "N":  "bg-emerald-50 text-emerald-700 border border-emerald-200",
+    "U":  "bg-teal-50 text-slate-500 border border-teal-100",
 }
 
 DEVICE_BADGE_COLORS = {
@@ -47,7 +47,7 @@ class HL7MessageCard:
         """Fallback raw HL7 string from dict."""
         ts = d.get("timestamp", "").replace("-", "").replace(":", "").replace("T", "")[:14]
         lines = [
-            f"MSH|^~\\&|{d.get('device', 'DEVICE')}|{d.get('bed_id', 'BED')}|ICU_GUARD|HOSPITAL|{ts}||ORU^R01|{d.get('message_id', 'MSG001')}|P|2.5",
+            f"MSH|^~\\&|{d.get('device', 'DEVICE')}|{d.get('bed_id', 'BED')}|ICU_GUARD|SIMULATED_FACILITY|{ts}||ORU^R01|{d.get('message_id', 'MSG001')}|T|2.5",
             f"PID|1||{d.get('patient_id', '000000')}^^^EICU||DOE^PATIENT||19500101|M",
             f"OBR|1|||{d.get('panel', 'TELEMETRY_PANEL')}|||{ts}",
         ]
@@ -76,36 +76,36 @@ class HL7MessageCard:
         badge_color = DEVICE_BADGE_COLORS.get(dev_type, "slate")
 
         with ui.card().classes(
-            "w-full bg-slate-900 border border-slate-800 hover:border-slate-700 transition-all rounded-xl p-4 shadow-lg mb-3"
+            "w-full bg-white border border-teal-100 hover:border-teal-100 transition-all rounded-xl p-4 shadow-lg mb-3"
         ) as self.card_container:
             # Header Row
-            with ui.row().classes("w-full items-center justify-between pb-2 border-b border-slate-800"):
+            with ui.row().classes("w-full items-center justify-between pb-2 border-b border-teal-100"):
                 with ui.row().classes("items-center gap-3"):
-                    ui.icon("receipt_long", size="20px", color="cyan-4")
+                    ui.icon("receipt_long", size="20px", color="teal-7")
                     ui.label(self.data.get("message_id", "MSG-0000")).classes(
-                        "font-mono font-bold text-slate-100 text-sm"
+                        "font-mono font-bold text-slate-900 text-sm"
                     )
                     ui.badge(dev).props(f"color={badge_color} outline").classes("text-xs font-mono font-semibold")
-                    ui.badge(self.data.get("panel", "PANEL")).props("color=slate-700 text-color=slate-300").classes(
+                    ui.badge(self.data.get("panel", "PANEL")).props("color=teal-1 text-color=slate-600").classes(
                         "text-xs font-mono"
                     )
 
                 with ui.row().classes("items-center gap-2"):
                     ui.label(f"Bed: {self.data.get('bed_id', 'BED-01')}").classes(
-                        "text-xs font-mono text-slate-400 font-bold"
+                        "text-xs font-mono text-slate-500 font-bold"
                     )
                     ui.label(f"PID: #{self.data.get('patient_id', '000000')}").classes(
-                        "text-xs font-mono text-cyan-400 font-bold bg-slate-950 px-2 py-0.5 rounded border border-slate-800"
+                        "text-xs font-mono text-teal-700 font-bold bg-white px-2 py-0.5 rounded border border-teal-100"
                     )
                     ui.label(self.data.get("timestamp", "")[:19]).classes("text-xs text-slate-500 font-mono")
 
                     # Actions: Toggle Raw & Copy
                     toggle_btn = ui.button(
                         "RAW", on_click=self.toggle_view
-                    ).props("size=xs outline color=cyan-4").classes("font-mono")
+                    ).props("size=xs outline color=teal-7").classes("font-mono")
                     ui.button(
                         icon="content_copy", on_click=lambda: self.copy_to_clipboard()
-                    ).props("size=xs flat round color=slate-400").tooltip("Copy Raw HL7")
+                    ).props("size=xs flat round color=slate-600").tooltip("Copy Raw HL7")
 
             # Formatted Observations Grid
             with ui.column().classes("w-full pt-3 gap-2") as self.formatted_container:
@@ -117,18 +117,18 @@ class HL7MessageCard:
                             flag_style = FLAG_STYLES.get(flag, FLAG_STYLES["N"])
 
                             with ui.row().classes(
-                                "items-center justify-between bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-850"
+                                "items-center justify-between bg-white px-3 py-1.5 rounded-lg border border-teal-100"
                             ):
                                 with ui.column().classes("gap-0"):
                                     ui.label(obs.get("name", "OBS")).classes(
-                                        "text-xs font-semibold text-slate-200 font-mono"
+                                        "text-xs font-semibold text-slate-900 font-mono"
                                     )
                                     ui.label(obs.get("loinc", "")).classes("text-[10px] text-slate-500 font-mono")
                                 with ui.row().classes("items-center gap-1.5"):
                                     ui.label(f"{obs.get('value', 0):.4g}").classes(
-                                        "text-sm font-extrabold text-slate-100 font-mono"
+                                        "text-sm font-extrabold text-slate-900 font-mono"
                                     )
-                                    ui.label(obs.get("unit", "")).classes("text-[10px] text-slate-400 font-mono")
+                                    ui.label(obs.get("unit", "")).classes("text-[10px] text-slate-500 font-mono")
                                     ui.label(flag).classes(f"text-[10px] px-1.5 py-0.5 rounded {flag_style}")
                 else:
                     ui.label("No OBX observation segments recorded.").classes("text-xs text-slate-500 italic")
@@ -137,7 +137,7 @@ class HL7MessageCard:
             with ui.column().classes("w-full pt-3 hidden") as self.raw_container:
                 raw_formatted = self.raw_str.replace("\r", "\n")
                 ui.code(raw_formatted, language="hl7").classes(
-                    "w-full text-xs font-mono bg-slate-950 text-cyan-300 p-3 rounded-lg border border-slate-800 overflow-x-auto whitespace-pre"
+                    "w-full text-xs font-mono bg-white text-teal-700 p-3 rounded-lg border border-teal-100 overflow-x-auto whitespace-pre"
                 )
 
     def toggle_view(self):

@@ -1,0 +1,39 @@
+{
+  "measured_by": "full cohort run of SeverityAgent (uncertainty off; tiers do not depend on it)",
+  "before_phase2": {
+    "CRITICAL": 1552,
+    "HIGH": 139,
+    "MODERATE": 6,
+    "STABLE": 9
+  },
+  "after_phase2_old_models": {
+    "CRITICAL": 576,
+    "HIGH": 462,
+    "MODERATE": 556,
+    "STABLE": 112
+  },
+  "v2_models": {
+    "MODERATE": 584,
+    "HIGH": 515,
+    "CRITICAL": 450,
+    "STABLE": 157
+  },
+  "v2_ml_layer_alone": {
+    "STABLE": 1064,
+    "MODERATE": 310,
+    "HIGH": 194,
+    "CRITICAL": 138
+  },
+  "v2_organ_layer_alone": {
+    "HIGH": 679,
+    "MODERATE": 609,
+    "CRITICAL": 258,
+    "STABLE": 160
+  },
+  "scored": {
+    "mortality": 1704,
+    "deterioration": 1360
+  },
+  "red_flag_patients": 353,
+  "note": "In-cohort: shipped models saw these patients in training, so this describes the dashboard, not performance. Performance is nested CV in manifest.json."
+}

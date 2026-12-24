@@ -1,7 +1,10 @@
-"""
-ICU Guard v5.0 — Real-Time Live Monitor Dashboard Page
-Integrates continuous telemetry streaming, vital sign gauges, 20-point sparklines,
-AI syndrome detection, live timeline feed, and speed/pause controls.
+"""A synthetic vital-signs generator with rule flags on top.
+
+The curve is decided by the tier the record already had: critical and high
+records are scripted to slide toward their worst recorded values, while
+stable records have their values replaced with normal ones. The page
+therefore confirms the tier it started from, and it says so in the banner
+rather than presenting the result as monitoring. No model runs here.
 """
 
 import asyncio
@@ -17,6 +20,7 @@ from dashboard.components.vital_signs import VitalSignsPanel
 from dashboard.components.ai_analysis import AIAnalysisPanel
 from dashboard.components.timeline import TimelineFeed
 from dashboard.components.alert_system import AlertSystem
+from dashboard.components.disclaimer import disclaimer_footer, patient_not_found, simulation_banner
 
 
 def live_monitor_page(patient_id: Optional[str] = None):
@@ -24,57 +28,56 @@ def live_monitor_page(patient_id: Optional[str] = None):
     client = ui.context.client
     loader = get_data_loader()
 
-    # Determine Active Patient
     pid = patient_id or app.storage.user.get("active_patient_id")
     patient = loader.get_patient(pid) if pid else None
     if not patient:
-        patient = loader.get_random_patient()
-        app.storage.user["active_patient_id"] = patient.get("id")
+        patient_not_found(pid)
+        return
 
     # State Holders
     streamer_holder: Dict[str, Any] = {"streamer": None, "task": None, "elapsed_seconds": 0}
     analyzer = LiveAnalyzer(history_len=20)
-    alert_system = AlertSystem(enable_sound=True)
+    alert_system = AlertSystem(enable_sound=False)
 
-    tier_color = TIER_COLORS.get(patient.get("tier", "STABLE"), "#32CD32")
+    tier_color = TIER_COLORS.get(patient.get("tier", "STABLE"), "#178A50")
 
     # -------------------------------------------------------------------------
     # 1. Top Header: Demographics, Timer & Speed Controls
     # -------------------------------------------------------------------------
-    with ui.header().classes("w-full bg-slate-900 border-b border-slate-800 px-6 py-2.5 items-center justify-between z-20"):
+    with ui.header().classes("w-full bg-white border-b border-teal-100 px-6 py-2.5 items-center justify-between z-20"):
         # Left: Back + Patient Demographics
         with ui.row().classes("items-center gap-4"):
-            ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to("/")).props("flat round color=cyan-4").tooltip(
+            ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to("/")).props("flat round color=teal-7").tooltip(
                 "Return to Patient Selection Registry"
             )
             with ui.row().classes("items-center gap-2"):
-                ui.icon("local_hospital", size="28px", color="cyan-4")
+                ui.icon("local_hospital", size="28px", color="teal-7")
                 with ui.column().classes("gap-0"):
                     with ui.row().classes("items-center gap-2"):
-                        ui.label(f"BED 04 • PATIENT #{patient.get('id')}").classes("text-base font-bold text-slate-100 font-mono")
-                        ui.badge(patient.get("tier", "STABLE")).style(
+                        ui.label(f"SIMULATED BED • RECORD #{patient.get('id')}").classes("text-base font-bold text-slate-900 font-mono")
+                        ui.badge(patient.get("tier", "STABLE"), color="transparent").style(
                             f"border: 1px solid {tier_color}; color: {tier_color}; background-color: {tier_color}22; font-weight: bold; font-size: 0.7rem; padding: 2px 6px;"
                         )
                     ui.label(
-                        f"Age: {patient.get('age', 'N/A')} • Gender: {patient.get('gender', 'N/A')} • APACHE IV: {patient.get('apache', 'N/A')}"
-                    ).classes("text-xs text-slate-400 font-mono")
+                        f"Age {patient.get('age', 'N/A')} • Sex code {patient.get('gender', 'N/A')} • APACHE IV {patient.get('apache', 'N/A')}"
+                    ).classes("text-xs text-slate-500 font-mono")
 
         # Center: Telemetry Timer
-        with ui.row().classes("items-center gap-2 bg-slate-950 px-4 py-1.5 rounded-lg border border-slate-800"):
+        with ui.row().classes("items-center gap-2 bg-white px-4 py-1.5 rounded-lg border border-teal-100"):
             ui.html('<div class="pulse-indicator"></div>')
-            ui.label("REC TIME:").classes("text-xs font-bold text-slate-400 font-mono")
-            timer_label = ui.label("00:00").classes("text-sm font-extrabold text-cyan-400 font-mono")
+            ui.label("REC TIME:").classes("text-xs font-bold text-slate-500 font-mono")
+            timer_label = ui.label("00:00").classes("text-sm font-extrabold text-teal-700 font-mono")
 
         # Right: Speed Controls + Play/Pause/Stop
         with ui.row().classes("items-center gap-2"):
-            ui.label("SPEED:").classes("text-xs font-bold text-slate-400 font-mono mr-1")
+            ui.label("SPEED:").classes("text-xs font-bold text-slate-500 font-mono mr-1")
 
             speed_buttons: Dict[float, Any] = {}
             for spd in [1.0, 5.0, 10.0, 50.0]:
                 btn = ui.button(
                     f"{int(spd)}x",
                     on_click=lambda s=spd: set_streaming_speed(s),
-                ).props(f"{'unelevated color=primary' if spd == 1.0 else 'flat color=slate-4'} dense size=sm").classes(
+                ).props(f"{'unelevated color=primary' if spd == 1.0 else 'flat color=slate-6'} dense size=sm").classes(
                     "font-bold font-mono px-2"
                 )
                 speed_buttons[spd] = btn
@@ -85,13 +88,13 @@ def live_monitor_page(patient_id: Optional[str] = None):
                 "Pause",
                 icon="pause",
                 on_click=lambda: toggle_pause(),
-            ).props("flat color=amber-4 dense size=sm").classes("font-bold")
+            ).props("flat color=amber-8 dense size=sm").classes("font-bold")
 
             stop_btn = ui.button(
                 "Stop",
                 icon="stop",
                 on_click=lambda: stop_stream(),
-            ).props("flat color=rose-4 dense size=sm").classes("font-bold")
+            ).props("flat color=rose-7 dense size=sm").classes("font-bold")
 
             ui.separator().props("vertical").classes("mx-1 h-6")
 
@@ -101,13 +104,13 @@ def live_monitor_page(patient_id: Optional[str] = None):
                 on_click=lambda: ui.navigate.to(
                     f"/live_prediction?patient_id={patient.get('id')}"
                 ),
-            ).props("unelevated color=indigo-7 dense size=sm").classes("font-bold")
+            ).props("unelevated color=teal-8 dense size=sm").classes("font-bold")
 
             ui.button(
                 "HL7 Stream",
                 icon="sensors",
                 on_click=lambda: ui.navigate.to("/hl7_stream"),
-            ).props("unelevated color=cyan-7 dense size=sm").classes("font-bold")
+            ).props("unelevated color=teal-7 dense size=sm").classes("font-bold")
 
             ui.button(
                 "Final Assessment",
@@ -115,12 +118,14 @@ def live_monitor_page(patient_id: Optional[str] = None):
                 on_click=lambda: ui.navigate.to(
                     f"/final_assessment?patient_id={patient.get('id')}"
                 ),
-            ).props("unelevated color=indigo dense size=sm").classes("font-bold")
+            ).props("unelevated color=teal-8 dense size=sm").classes("font-bold")
 
     # -------------------------------------------------------------------------
     # 2. Main Telemetry Dashboard Body
     # -------------------------------------------------------------------------
     with ui.column().classes("w-full max-w-7xl mx-auto px-6 py-5 gap-5"):
+        simulation_banner("Vital signs are generated from the tier this record already had — critical and high records are scripted to worsen, stable ones are given normal values — so the page confirms its starting point. Rule flags run on those invented vitals merged into this record's historical labs, which is why normal-looking tiles can sit beside renal or acidemia flags; no model and no device is involved.")
+        alert_system.render_controls()
 
         # Upper Section: 2 Columns (Left: 6 Vitals + Sparklines, Right: AI Analysis Panel)
         with ui.row().classes("w-full grid grid-cols-1 lg:grid-cols-12 gap-5"):
@@ -137,12 +142,13 @@ def live_monitor_page(patient_id: Optional[str] = None):
 
         # Bottom Progress Bar
         with ui.column().classes("w-full gap-1 pt-2"):
-            with ui.row().classes("w-full justify-between items-center text-[10px] text-slate-400 font-mono"):
-                ui.label("ICU TELEMETRY BUFFER PROGRESS")
+            with ui.row().classes("w-full justify-between items-center text-[10px] text-slate-500 font-mono"):
+                ui.label("SYNTHETIC FRAMES GENERATED")
                 progress_label = ui.label("0%")
-            progress_bar = ui.linear_progress(value=0.0, show_value=False).props("color=cyan-5 rounded stripe animate").classes(
-                "h-2 bg-slate-800"
+            progress_bar = ui.linear_progress(value=0.0, show_value=False).props("color=teal-6 rounded stripe animate").classes(
+                "h-2 bg-teal-50"
             )
+        disclaimer_footer()
 
     # -------------------------------------------------------------------------
     # 3. Final Clinical Summary Modal Dialog
@@ -151,42 +157,42 @@ def live_monitor_page(patient_id: Optional[str] = None):
 
     def show_final_summary(last_analysis: Optional[LiveAnalysisResult]) -> None:
         summary_dialog.clear()
-        with summary_dialog, ui.card().classes("w-[620px] max-w-[95vw] glass-card-elevated p-6 gap-4 border border-slate-700"):
-            with ui.row().classes("w-full justify-between items-center border-b border-slate-700 pb-3"):
+        with summary_dialog, ui.card().classes("w-[620px] max-w-[95vw] glass-card-elevated p-6 gap-4 border border-teal-100"):
+            with ui.row().classes("w-full justify-between items-center border-b border-teal-100 pb-3"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("assignment_turned_in", size="28px", color="cyan-4")
-                    ui.label("TELEMETRY SESSION CONCLUDED").classes("text-lg font-bold text-white")
+                    ui.icon("assignment_turned_in", size="28px", color="teal-7")
+                    ui.label("SIMULATION FINISHED").classes("text-lg font-bold text-slate-900")
 
                 if last_analysis:
                     c = last_analysis.tier_color
-                    ui.badge(last_analysis.current_tier).style(
+                    ui.badge(last_analysis.current_tier, color="transparent").style(
                         f"border: 1px solid {c}; color: {c}; background-color: {c}22; font-weight: bold; padding: 4px 10px;"
                     )
 
             ui.label(
-                f"Completed surveillance stream for Patient #{patient.get('id')}. Telemetry buffer processed completely."
-            ).classes("text-xs text-slate-300 leading-relaxed")
+                f"The generator finished its scripted curve for record #{patient.get('id')}. This describes the scenario, not the patient."
+            ).classes("text-xs text-slate-700 leading-relaxed")
 
             if last_analysis:
                 with ui.row().classes("w-full grid grid-cols-2 gap-3 py-1"):
-                    with ui.card().classes("bg-slate-900/80 p-3 rounded border border-slate-800"):
-                        ui.label("FINAL TRIAGE TIER").classes("text-[10px] text-slate-400 font-bold")
-                        ui.label(last_analysis.current_tier).classes("text-sm font-bold text-slate-100")
+                    with ui.card().classes("bg-white/80 p-3 rounded border border-teal-100"):
+                        ui.label("RULE TIER ON SYNTHETIC DATA").classes("text-[10px] text-slate-500 font-bold")
+                        ui.label(last_analysis.current_tier).classes("text-sm font-bold text-slate-900")
 
-                    with ui.card().classes("bg-slate-900/80 p-3 rounded border border-slate-800"):
-                        ui.label("TRAJECTORY PATH").classes("text-[10px] text-slate-400 font-bold")
-                        ui.label(last_analysis.trajectory.replace("_", " ")).classes("text-sm font-bold text-slate-100")
+                    with ui.card().classes("bg-white/80 p-3 rounded border border-teal-100"):
+                        ui.label("DIRECTION OF SYNTHETIC SERIES").classes("text-[10px] text-slate-500 font-bold")
+                        ui.label(last_analysis.trajectory.replace("_", " ")).classes("text-sm font-bold text-slate-900")
 
-                with ui.card().classes("w-full bg-slate-900/90 p-3 rounded border border-slate-700 mt-1"):
-                    ui.label("DISCHARGE / ESCALATION PROTOCOL:").classes("text-[10px] font-bold text-amber-400")
-                    ui.label(last_analysis.recommended_action).classes("text-xs text-slate-300 mt-1 leading-relaxed")
+                with ui.card().classes("w-full bg-white/90 p-3 rounded border border-teal-100 mt-1"):
+                    ui.label("REVIEW FLAG (NO TREATMENT IS RECOMMENDED):").classes("text-[10px] font-bold text-amber-700")
+                    ui.label(last_analysis.recommended_action).classes("text-xs text-slate-700 mt-1 leading-relaxed")
 
-            with ui.row().classes("w-full justify-end items-center gap-3 pt-3 border-t border-slate-700"):
-                ui.button("Restart Stream", icon="replay", on_click=lambda: (summary_dialog.close(), restart_stream())).props(
-                    "outlined color=cyan-3"
+            with ui.row().classes("w-full justify-end items-center gap-3 pt-3 border-t border-teal-100"):
+                ui.button("Restart simulation", icon="replay", on_click=lambda: (summary_dialog.close(), restart_stream())).props(
+                    "outlined color=teal-7"
                 )
                 ui.button(
-                    "Return to Registry",
+                    "Back to cohort list",
                     icon="arrow_back",
                     on_click=lambda: (summary_dialog.close(), ui.navigate.to("/")),
                 ).props("unelevated color=primary").classes("font-bold")
@@ -222,6 +228,7 @@ def live_monitor_page(patient_id: Optional[str] = None):
                 timeline_feed.add_entry(frame, analysis)
 
                 # 5. Trigger Real-Time Alarms
+                alert_system.sync_active({a.id for a in analysis.new_alerts})
                 for alert in analysis.new_alerts:
                     alert_system.trigger_alert(alert)
 
@@ -257,8 +264,8 @@ def live_monitor_page(patient_id: Optional[str] = None):
             if s == speed:
                 btn.props("unelevated color=primary")
             else:
-                btn.props("flat color=slate-4")
-        ui.notify(f"Telemetry speed set to {int(speed)}x", type="info", position="bottom-right")
+                btn.props("flat color=slate-6")
+        ui.notify(f"Simulation speed set to {int(speed)}x", type="info", position="bottom-right")
 
     def toggle_pause() -> None:
         streamer: DataStreamer = streamer_holder.get("streamer")
@@ -268,13 +275,13 @@ def live_monitor_page(patient_id: Optional[str] = None):
         if streamer.is_paused:
             streamer.resume()
             pause_btn.text = "Pause"
-            pause_btn.props("icon=pause color=amber-4")
-            ui.notify("Telemetry Stream Resumed", type="positive", position="bottom-right")
+            pause_btn.props("icon=pause color=amber-8")
+            ui.notify("Simulation resumed", type="positive", position="bottom-right")
         else:
             streamer.pause()
             pause_btn.text = "Resume"
-            pause_btn.props("icon=play_arrow color=emerald-4")
-            ui.notify("Telemetry Stream Paused", type="warning", position="bottom-right")
+            pause_btn.props("icon=play_arrow color=emerald-7")
+            ui.notify("Simulation paused", type="warning", position="bottom-right")
 
     def stop_stream() -> None:
         streamer: DataStreamer = streamer_holder.get("streamer")

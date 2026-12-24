@@ -1,5 +1,5 @@
 """
-ICU Guard v5.0 — Real-Time Telemetry Data Streamer
+ICU Guard v5.0 — Synthetic vital-sign streamer (simulation; no device)
 Generates and streams continuous high-frequency vital signs and physiological
 signals for any eICU patient cohort archetype at configurable clinical speeds.
 """
@@ -161,7 +161,7 @@ class DataStreamer:
                 "hr": round(step_hr, 1),
                 "sbp": round(step_sbp, 1),
                 "map": round(step_mbp, 1),
-                "dbp": round(max(step_mbp * 2 - step_sbp * 0.8, 30.0), 1),
+                "dbp": round(max((3.0 * step_mbp - step_sbp) / 2.0, 20.0), 1),  # MAP=(SBP+2*DBP)/3
                 "rr": round(step_rr, 1),
                 "temp": round(step_temp, 2),
                 "sao2": round(step_sao2, 1),
@@ -225,7 +225,7 @@ class DataStreamer:
                 "meanbp_min": current_vitals["map"],
                 "sbp_min": current_vitals["sbp"],
                 "shock_index_max": current_vitals["hr"] / max(current_vitals["sbp"], 40.0),
-                "resprate_max": current_vitals["rr"],
+                "respiration_max": current_vitals["rr"],  # canonical name; resprate_max reached nobody
                 "sao2_min": current_vitals["sao2"],
                 "temperature_max": current_vitals["temp"],
                 "gcs_min": current_vitals["gcs"],

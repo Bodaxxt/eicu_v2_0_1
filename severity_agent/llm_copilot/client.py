@@ -9,7 +9,8 @@ Enterprise-grade LLM connectivity layer supporting:
 5. AutoClient (Intelligent auto-detection with multi-tier fallback to Pure Python)
 
 Guarantees:
-- Strict Zero-PHI sanitization before any remote payload dispatch.
+- Identifier scrubbing before dispatch (reduction, not a privacy guarantee),
+  and an output filter that withholds doses and treatment orders.
 - Zero API keys in logs or version control.
 - 100% operational resilience: deterministic Pure Python fallback if cloud fails.
 """
@@ -28,7 +29,7 @@ from severity_agent.llm_copilot.config import (
     get_copilot_config,
     mask_key
 )
-from severity_agent.llm_copilot.safety import stamp_advisory, PHIScrubber
+from severity_agent.llm_copilot.safety import stamp_advisory, PHIScrubber, SYSTEM_GUARDRAILS
 from severity_agent.llm_copilot.audit import CopilotAuditLogger
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 # Marker present in AutoClient's generic Pure Python fallback response.
 # Higher-level tools (BedsideClinicalChat, ClinicalReviewer, WhatIfSimulator)
 # can detect this to substitute their own specialised deterministic answers.
-AUTO_FALLBACK_MARKER = "CLINICAL DECISION SUPPORT (DETERMINISTIC SYNTHESIS)"
+AUTO_FALLBACK_MARKER = "OFFLINE — NO LANGUAGE MODEL AVAILABLE"  # must match _offline_fallback
 
 # Sentinel: distinguishes LLMClient(api_key=None) from LLMClient() (no arg passed).
 _UNSET = object()
@@ -68,7 +69,7 @@ class BaseLLMClient(ABC):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         """Execute text completion with PHI sanitization and advisory stamping."""
         pass
@@ -111,7 +112,7 @@ class OpenAIClient(BaseLLMClient):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         if not self.is_online:
             raise ConnectionError("OpenAI API key not configured.")
@@ -186,7 +187,7 @@ class AzureOpenAIClient(BaseLLMClient):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         if not self.is_online:
             raise ConnectionError("Azure OpenAI credentials incomplete (missing key, endpoint, or deployment).")
@@ -256,7 +257,7 @@ class GeminiClient(BaseLLMClient):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         if not self.is_online:
             raise ConnectionError("Gemini API key not configured.")
@@ -339,7 +340,7 @@ class OllamaClient(BaseLLMClient):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         clean_prompt = self._sanitize(prompt)
         url = f"{self.base_url}/api/chat"
@@ -378,7 +379,7 @@ class OllamaClient(BaseLLMClient):
 
 class AutoClient(BaseLLMClient):
     """
-    Intelligent Auto-Detecting Multi-Backend Client with 100% Guaranteed Offline Fallback.
+    Optional multi-backend client; falls back to offline text when no provider answers.
     
     Priority Resolution Order:
     1. OpenAI (`OPENAI_API_KEY`)
@@ -496,7 +497,7 @@ class AutoClient(BaseLLMClient):
     def complete(
         self,
         prompt: str,
-        system_prompt: str = "You are an expert ICU Clinical Decision Support AI Assistant."
+        system_prompt: str = SYSTEM_GUARDRAILS
     ) -> str:
         """Attempt primary online dispatch with automatic graceful fallback to offline."""
         clean_prompt = self._sanitize(prompt)
@@ -516,13 +517,10 @@ class AutoClient(BaseLLMClient):
         """Deterministic offline rule-based clinical response generator."""
         t0 = time.perf_counter()
         response = stamp_advisory(
-            "### CLINICAL DECISION SUPPORT (DETERMINISTIC SYNTHESIS)\n\n"
-            "**Operational Mode:** Offline Deterministic Fallback (Active ICU Guard v5.0 Core).\n\n"
-            "**Core Assessment:** Multi-organ assessments and syndrome patterns have been evaluated "
-            "directly via pure Python clinical rules adhering to Surviving Sepsis Campaign (SSC 2021), "
-            "KDIGO 2012, and Berlin ARDS guidelines.\n\n"
-            "**Recommended Action:** Refer to bedside telemetry, serial ABG / lactate measurements, "
-            "and protocolized resuscitation bundles."
+            "### OFFLINE — NO LANGUAGE MODEL AVAILABLE\n\n"
+            "Rule flags and model scores were computed locally. They are flags for "
+            "review on historical demo data, not diagnoses, and no treatment is "
+            "recommended.\n"
         )
         latency_ms = (time.perf_counter() - t0) * 1000.0
         self.audit_logger.log_interaction(

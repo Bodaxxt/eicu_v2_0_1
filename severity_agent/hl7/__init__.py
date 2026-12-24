@@ -1,9 +1,9 @@
 """
 ICU Guard v5.0 — HL7 Integration & Ingestion Layer
 ==================================================
-Receives, parses, buffers, and extracts clinical features from bedside
+Parses HL7 text, buffers observations and extracts features from
 medical devices (Monitors, ABG, Central Lab, Smart Pumps, Ventilators)
-to drive the ICU Guard Clinical Severity Agent in real-time.
+for local experiments. Nothing is connected to a device or hospital system.
 """
 
 from .parser import HL7Parser, ParsedHL7Message, ParsedObservation

@@ -1,11 +1,10 @@
-"""
-ICU Guard v5.0 — Bedside Physiological Trend Analyzer
-=====================================================
-Analyzes temporal trajectory dynamics, rate of change (deltas), and volatility:
-1. Dynamic Range & Shock Index Drift
-2. Autonomic Volatility (Heart rate and blood pressure variance)
-3. Renal & Dysoxic Velocity (Creatinine doubling time, Lactate accumulation rate)
-4. Overall Trend Direction (IMPROVING, DETERIORATING, STABLE, VOLATILE)
+"""Variability inside a six-hour window. Not a trend.
+
+The inputs are minima, maxima, means and standard deviations. They show how
+far a value ranged, but they carry no order, so they cannot say whether a
+patient improved or worsened. Earlier versions printed a rapid-decompensation
+direction from a count of extreme values; the direction is now reported as not
+assessable, and the score is named for the variability it actually counts.
 """
 
 from dataclasses import dataclass, field
@@ -25,15 +24,15 @@ class VariableTrend:
     mean_value: Optional[float]
     std_value: Optional[float]
     dynamic_range: Optional[float]
-    status: str                         # "STABLE", "VOLATILE", "WORSENING", "RECOVERING"
+    status: str                         # "STABLE", "VOLATILE", "EXTREME_VALUE", "RECOVERING"
     clinical_note: str
 
 
 @dataclass
 class PatientTrendReport:
-    """Comprehensive temporal trend analysis."""
+    """Window variability; direction is not assessable."""
     overall_direction: str              # "IMPROVING", "DETERIORATING", "STABLE", "VOLATILE"
-    velocity_score: float               # 0.0 (Quiescent) to 1.0 (Rapid Decompensation)
+    variability_score: float               # 0.0 (Quiescent) to 1.0 (Rapid Decompensation)
     autonomic_instability_detected: bool
     variable_trends: Dict[str, VariableTrend]
     trend_narrative: str
@@ -41,7 +40,7 @@ class PatientTrendReport:
 
 
 class TrendAnalyzer:
-    """Evaluates dynamic telemetry and laboratory trends from observational feature window."""
+    """Counts extreme values and variability in one aggregate window."""
 
     def analyze(self, vitals: Dict[str, Any]) -> PatientTrendReport:
         trends: Dict[str, VariableTrend] = {}
@@ -60,12 +59,12 @@ class TrendAnalyzer:
         if hr_std is not None and hr_std > 18.0:
             hr_status = "VOLATILE"
             range_str = f", Range {hr_range:.1f} bpm" if hr_range is not None else ""
-            hr_note = f"Severe autonomic fluctuations (SD {hr_std:.1f} bpm{range_str})."
-            flags.append(f"Cardiac Autonomic Instability (HR SD={hr_std:.1f})")
+            hr_note = f"Wide heart-rate spread (SD {hr_std:.1f} bpm{range_str})."
+            flags.append(f"Wide heart-rate spread (HR SD={hr_std:.1f})")
             instability_count += 1
         elif hr_max is not None and hr_max > 130.0:
-            hr_status = "WORSENING"
-            hr_note = f"Tachycardic stress peak ({hr_max:.0f} bpm)."
+            hr_status = "EXTREME_VALUE"
+            hr_note = f"High recorded heart rate ({hr_max:.0f} bpm)."
 
         trends['heartrate'] = VariableTrend(
             variable_name="Heart Rate",
@@ -83,14 +82,14 @@ class TrendAnalyzer:
         map_status = "STABLE"
         map_note = "Perfusion pressure adequately maintained."
         if map_min is not None and map_min < 55.0:
-            map_status = "WORSENING"
-            map_note = f"Critical hypotension nadir (MAP {map_min:.1f} mmHg < 55 mmHg)."
+            map_status = "EXTREME_VALUE"
+            map_note = f"Low recorded MAP (MAP {map_min:.1f} mmHg < 55 mmHg)."
             flags.append(f"Severe MAP Nadir ({map_min:.1f} mmHg)")
             instability_count += 2
         elif map_std is not None and map_std > 15.0:
             map_status = "VOLATILE"
-            map_note = f"Vasomotor instability (MAP SD {map_std:.1f} mmHg)."
-            flags.append(f"Vasomotor Oscillation (MAP SD={map_std:.1f})")
+            map_note = f"Wide MAP spread (MAP SD {map_std:.1f} mmHg)."
+            flags.append(f"Wide MAP spread (MAP SD={map_std:.1f})")
             instability_count += 1
 
         trends['meanbp'] = VariableTrend(
@@ -109,9 +108,9 @@ class TrendAnalyzer:
         rr_status = "STABLE"
         rr_note = "Respiratory pattern acceptable."
         if rr_max is not None and rr_max > 32.0:
-            rr_status = "WORSENING"
-            rr_note = f"Tachypneic exhaustion spike ({rr_max:.0f} breaths/min)."
-            flags.append(f"Severe Tachypnea Spike ({rr_max:.0f} /min)")
+            rr_status = "EXTREME_VALUE"
+            rr_note = f"High recorded respiratory rate ({rr_max:.0f} breaths/min)."
+            flags.append(f"High recorded respiratory rate ({rr_max:.0f} /min)")
             instability_count += 1
 
         trends['respiration'] = VariableTrend(
@@ -120,23 +119,18 @@ class TrendAnalyzer:
             dynamic_range=rr_range, status=rr_status, clinical_note=rr_note
         )
 
-        # 4. Overall Trajectory Synthesis
-        if instability_count >= 3:
-            direction = "RAPID_DECOMPENSATION"
-            score = 0.85
-            narrative = "Critical temporal instability across multiple vital sign axes; acute physiological collapse."
-        elif instability_count >= 1:
-            direction = "VOLATILE"
-            score = 0.55
-            narrative = "Moderate hemodynamic or respiratory volatility; heightened risk of sudden decompensation."
-        else:
-            direction = "STABLE"
-            score = 0.15
-            narrative = "Temporal parameters stable with low variance."
+        # Direction cannot be recovered from window extremes.
+        direction = "NOT_ASSESSABLE"
+        score = 0.15 if instability_count == 0 else (0.55 if instability_count < 3 else 0.85)
+        narrative = (
+            f"{instability_count} variability or extreme-value signal(s) in the "
+            "six-hour window. Aggregates carry no order, so whether the patient "
+            "was improving or worsening cannot be determined from them."
+        )
 
         return PatientTrendReport(
             overall_direction=direction,
-            velocity_score=score,
+            variability_score=score,
             autonomic_instability_detected=(instability_count > 0),
             variable_trends=trends,
             trend_narrative=narrative,

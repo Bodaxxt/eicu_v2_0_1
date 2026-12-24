@@ -1,23 +1,24 @@
-"""
-ICU Guard v5.0 — Main Severity Agent Core
-=========================================
-Coordinates multi-modal clinical reasoning above the 3 trained XGBoost models:
-1. Model Feature Extraction & Calibrated Risk Prediction
-2. Multi-Organ Physiological Injury Grading (11 Evidence-Based Detectors)
-3. Critical Care Syndrome Matching (16 Complex Clinical Patterns)
-4. Multi-Layer Clinical Sanity Validation (6 Comprehensive Checks + OOD Detection)
-5. Non-Downgrading Severity Arbitration & Absolute Safety Overrides
-6. Pathophysiological Causal Graphs, Trajectory Prediction, & Multi-Hypothesis Differentials
-7. Uncertainty Quantification (Bootstrap CI, Conformal Intervals, OOD scoring)
-8. Bedside Clinical Tools (Trend Velocity, Cohort Similarity, Action Protocols, Audit Ledger)
-9. LLM Copilot Advisory Layer (Second Opinion Reviewer, SBAR Handoff, Chat, What-If)
-10. Bilingual Narrative Generation (English & Arabic)
+"""Coordinates the prototype: model scores, rule flags, and honest reports.
+
+Two calibrated XGBoost models (model_artifacts_v2/, training/train.py) stand
+at hour 6: in-hospital mortality, and -- only for patients on no organ
+support by then -- a new vasopressor or ventilation in the next 24 hours.
+"Severe" was not retrained, because its label was circular. A data-quality
+layer cleans rule inputs, eleven rules grade recorded values or report
+insufficient data, sixteen combination rules look for findings sharing a
+six-hour window, and arbitration combines the two layers into a tier that
+travels with the systems it could not assess. Reports flag findings for
+clinician review; nothing here diagnoses a syndrome, recommends treatment,
+infers causes, or claims the hand-set uncertainty margins are intervals.
+APACHE IV predicted mortality still beats the mortality model on the same
+rows, and the reports do not hide that.
 """
 
 from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional, Union
 import os
-import pickle
+import importlib.util
+from pathlib import Path
 import logging
 import time
 import numpy as np
@@ -29,7 +30,7 @@ from severity_agent.detectors import (
     HemodynamicDetector,
     RenalDetector,
     NeurologicalDetector,
-    SepsisDetector,
+    SirsLactateScreen,
     HepaticDetector,
     CoagulationDetector,
     MetabolicDetector,
@@ -39,32 +40,43 @@ from severity_agent.detectors import (
 )
 from severity_agent.patterns import (
     PatternMatch,
-    SepticShockPattern,
-    ARDSPattern,
-    AKIPattern,
-    MOFPattern,
-    NeuroRespiratoryPattern,
-    CardiogenicShockPattern,
-    HemorrhagicShockPattern,
-    DICPattern,
-    DeliriumPattern,
-    RefractoryShockPattern,
-    Type1RespiratoryFailurePattern,
-    Type2RespiratoryFailurePattern,
-    HepatorenalSyndromePattern,
-    PostoperativeDeteriorationPattern,
+    SirsPerfusionFlagPattern,
+    HypoxemiaFlagPattern,
+    RenalDysfunctionFlagPattern,
+    MultiSystemDysfunctionPattern,
+    ReducedConsciousnessRespiratoryPattern,
+    NarrowPulsePressureHypotensionPattern,
+    AnemiaHypotensionPattern,
+    ThrombocytopeniaCoagulopathyPattern,
+    ReducedConsciousnessPattern,
+    HypotensionWithVasopressorPattern,
+    HypoxemiaWithoutHypercapniaPattern,
+    HypercapniaAcidemiaPattern,
+    CombinedHepaticRenalPattern,
+    SurgicalAdmissionInstabilityPattern,
     SevereAcidemiaPattern,
-    HyperosmolarCrisisPattern
+    HyperglycemiaAcidemiaPattern
 )
 from severity_agent.validator import PredictionValidator, ValidationReport
+from severity_agent.config import MODEL_TARGETS
+from severity_agent.data_quality import clean_for_rules, RULES_VERSION
+
+
+class ModelPredictionError(RuntimeError):
+    """A model could not produce a probability.
+
+    Raised instead of returning 0.0. A failed model and a patient at no
+    risk used to be the same number, and 0.0 is the most reassuring value
+    the system can print.
+    """
 from severity_agent.severity import SeverityEvaluator, SeverityAssessment
 from severity_agent.reasoning import ClinicalReasoningEngine, ClinicalReasoningReport
 from severity_agent.narrative import ClinicalNarrativeGenerator
 from severity_agent.uncertainty import UncertaintyQuantifier, UncertaintyReport
 from severity_agent.trends import TrendAnalyzer, PatientTrendReport
 from severity_agent.similarity import PatientSimilarityEngine, SimilarityReport
-from severity_agent.recommendations import RecommendationEngine, ActionablePlan
-from severity_agent.audit import RegulatoryAuditLogger, AuditRecord
+from severity_agent.recommendations import RecommendationEngine, ReviewPlan
+from severity_agent.audit import AuditLogger, AuditRecord
 from severity_agent.llm_copilot import (
     ClinicalReviewer,
     BedsideClinicalChat,
@@ -78,7 +90,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class FullClinicalAssessment:
-    """Complete, end-to-end clinical reasoning output for a single patient."""
+    """Everything the prototype produced for one historical record."""
     patient_id: Any
     probabilities: Dict[str, float]
     organ_assessments: Dict[str, OrganAssessment]
@@ -90,18 +102,25 @@ class FullClinicalAssessment:
     arabic_report: str
     # v5.0 Extended Attributes
     uncertainty: Optional[UncertaintyReport] = None
-    recommendations: Optional[ActionablePlan] = None
+    recommendations: Optional[ReviewPlan] = None
     trends: Optional[PatientTrendReport] = None
     similar_cases: Optional[SimilarityReport] = None
     audit_record: Optional[AuditRecord] = None
     copilot_review: Optional[str] = None
     sbar_handoff: Optional[str] = None
+    # Every change the data-quality layer made to the rule inputs, plus the
+    # rules version that produced this tier.
+    data_quality_flags: List[str] = field(default_factory=list)
+    # target -> None if scored, else why the question does not apply
+    model_eligibility: Dict[str, Optional[str]] = field(default_factory=dict)
+    rules_version: str = RULES_VERSION
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert entire assessment hierarchy into JSON-serializable dictionary."""
         base_dict = {
             "patient_id": self.patient_id,
             "probabilities": self.probabilities,
+            "model_eligibility": self.model_eligibility,
             "severity_tier": self.severity.final_tier,
             "overall_score": self.severity.overall_score,
             "escalation_occurred": self.severity.escalation_occurred,
@@ -110,6 +129,7 @@ class FullClinicalAssessment:
             "organs": {
                 name: {
                     "grade": assess.grade,
+                    "status": assess.status,
                     "description": assess.description,
                     "evidence": assess.clinical_evidence,
                     "action": getattr(assess, 'suggested_action', "")
@@ -127,15 +147,16 @@ class FullClinicalAssessment:
                 for p in self.patterns if p.detected
             ],
             "trajectory": self.reasoning.trajectory,
-            "causality_chain": self.reasoning.causality_chain,
-            "primary_etiology": self.reasoning.primary_etiology,
-            "differential_diagnoses": [
+            "co_occurring_flags": self.reasoning.co_occurring_flags,
+            "most_prominent_finding": self.reasoning.most_prominent_finding,
+            "review_priorities": [
                 {
-                    "diagnosis": d.diagnosis_name,
-                    "likelihood_pct": d.likelihood_pct,
-                    "action": d.action_priority
+                    "finding": d.finding_name,
+                    "evidence": d.supporting_evidence,
+                    "missing_data": d.missing_data,
+                    "urgency": d.urgency
                 }
-                for d in self.reasoning.differential_diagnosis
+                for d in self.reasoning.review_priorities
             ],
             "validation": {
                 "status": self.validation.clinical_sanity_status,
@@ -145,7 +166,10 @@ class FullClinicalAssessment:
                 "ood_detected": getattr(self.validation, 'ood_detected', False),
                 "ood_score": getattr(self.validation, 'ood_score', 0.0)
             },
-            "recommended_action": self.severity.recommended_clinical_action
+            "recommended_action": self.severity.recommended_clinical_action,
+            "insufficient_systems": self.severity.insufficient_systems,
+            "data_quality_flags": self.data_quality_flags,
+            "rules_version": self.rules_version
         }
 
         # v5.0 Conditional Extras
@@ -153,14 +177,14 @@ class FullClinicalAssessment:
             base_dict["uncertainty"] = self.uncertainty.to_dict()
         if self.recommendations:
             base_dict["recommendations"] = {
-                "protocol": self.recommendations.primary_protocol,
-                "stat_actions": self.recommendations.stat_actions,
-                "cautions": self.recommendations.contraindications_and_cautions
+                "headline": self.recommendations.headline,
+                "priority_flags": self.recommendations.priority_flags,
+                "data_limitations": self.recommendations.data_limitations
             }
         if self.trends:
             base_dict["trends"] = {
                 "direction": self.trends.overall_direction,
-                "velocity_score": self.trends.velocity_score,
+                "variability_score": self.trends.variability_score,
                 "flags": self.trends.clinical_flags
             }
         if self.audit_record:
@@ -169,50 +193,123 @@ class FullClinicalAssessment:
         return base_dict
 
 
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ARTIFACTS = ROOT / "model_artifacts_v2"
+T_PREDICT_MINUTES = 360
+
+
+def _num(features, key):
+    try:
+        v = float(features.get(key))
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else v
+
+
+def model_eligibility(features: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """None where a model may score this record, else why it may not.
+
+    Both v2 models stand at t=360 minutes. A discharge or death at or
+    before t is known at t, and so is organ support that has already
+    started, so using those offsets as a mask leaks nothing about the
+    future -- it only refuses to answer a question that no longer exists.
+    In the cohort that is 2 records for mortality and 346 for
+    deterioration (338 on a vasopressor/ventilator in the first 6 hours,
+    7 more whose event offset says support started by t although the
+    flags say no, and 1 discharged at exactly t).
+    """
+    out: Dict[str, Optional[str]] = {"mortality": None, "deterioration": None}
+    for key in ("unitdischargeoffset", "hospitaldischargeoffset"):
+        v = _num(features, key)
+        if v is not None and v <= T_PREDICT_MINUTES:
+            reason = ("not applicable: discharged or died at or before hour 6, "
+                      "so there is nobody at the prediction time to score")
+            return {"mortality": reason, "deterioration": reason}
+    support = [n for n, k in (("vasopressor", "vasopressor_6h"),
+                              ("ventilation", "ventilation_6h"))
+               if _num(features, k) == 1]
+    det = _num(features, "det_event_offset")
+    if support:
+        out["deterioration"] = ("not applicable: already on organ support "
+                                f"({' and '.join(support)}) in the first 6 hours, "
+                                "so a 'new start' in the next 24 h is not the question")
+    elif det is not None and det <= T_PREDICT_MINUTES:
+        out["deterioration"] = ("not applicable: organ support had already started "
+                                "by hour 6 (event offset at or before 360 min, "
+                                "although the 6-hour flags do not show it)")
+    return out
+
+
+def _load_predict_module():
+    """training/predict.py is the inference contract; load it, don't copy it."""
+    spec = importlib.util.spec_from_file_location(
+        "icu_guard_training_predict", ROOT / "training" / "predict.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _CalibratedModel:
+    """predict_proba over a bare array, for the perturbation check.
+
+    The agent itself always passes named features through training/predict.py.
+    This adapter exists so uncertainty.py, which jitters a numeric vector,
+    gets the same calibrated probability (pipeline + Platt) instead of the
+    raw XGBoost score the old bundle exposed.
+    """
+    def __init__(self, module, bundle):
+        self._mod, self._bundle = module, bundle
+
+    def predict_proba(self, X):
+        if not isinstance(X, pd.DataFrame):
+            X = pd.DataFrame(np.asarray(X, dtype=float),
+                             columns=self._bundle["features"])
+        p = np.asarray(self._mod.predict(self._bundle, X), dtype=float)
+        return np.column_stack([1.0 - p, p])
+
+
 class SeverityAgent:
-    """
-    Main ICU Guard v5.0 Clinical Severity Agent.
-    Operates as an evidence-based clinical reasoning, uncertainty quantification,
-    and safety oversight engine above multi-target critical care machine learning models.
-    """
+    """Model scores plus rule flags, reported with their limits."""
 
     def __init__(
         self,
         bundle_path: Optional[str] = None,
-        llm_client: Optional[LLMClient] = None
+        llm_client: Optional[LLMClient] = None,
+        artifacts_dir: Optional[str] = None
     ):
-        """
-        Initialize the Severity Agent.
-        
-        Args:
-            bundle_path: Path to icu_guard_v4_2_agent_bundle.pkl
-            llm_client: Optional LLMClient for Copilot advisory layer
-        """
-        if bundle_path is None:
-            candidates = [
-                "model_artifacts/icu_guard_v4_2_agent_bundle.pkl",
-                "e:/eicu_v2_0_1.sqlite3/model_artifacts/icu_guard_v4_2_agent_bundle.pkl",
-                "../model_artifacts/icu_guard_v4_2_agent_bundle.pkl"
-            ]
-            for p in candidates:
-                if os.path.exists(p):
-                    bundle_path = p
-                    break
+        """Load the v2 artifacts through training/predict.py.
 
-        if bundle_path is None or not os.path.exists(bundle_path):
+        ``bundle_path`` is kept only so old call sites fail loudly into the
+        right place: a path to the retired v4.2 pickle resolves to the
+        model_artifacts_v2/ beside it rather than loading stale models.
+        Pass ``artifacts_dir`` in new code.
+        """
+        if artifacts_dir is None and bundle_path:
+            bp = Path(bundle_path)
+            artifacts_dir = str(bp if bp.is_dir() else bp.parent.parent / "model_artifacts_v2")
+        artifacts = Path(artifacts_dir) if artifacts_dir else DEFAULT_ARTIFACTS
+        if not (artifacts / "manifest.json").exists():
             raise FileNotFoundError(
-                f"Agent bundle not found. Please provide valid bundle_path to icu_guard_v4_2_agent_bundle.pkl"
-            )
-
-        logger.info(f"Loading ICU Guard Agent Bundle from: {bundle_path}")
-        with open(bundle_path, "rb") as f:
-            self.bundle = pickle.load(f)
-
+                f"v2 model artifacts not found in {artifacts}. "
+                "Run python training/train.py from the repository root.")
+        self.artifacts_dir = artifacts
+        self._predict = _load_predict_module()
         self.version = "5.0.0"
-        self.bundle_version = self.bundle.get("version", "4.2.0")
-        self.models = self.bundle["pipeline"]["models"]
-        self.thresholds = self.bundle.get("thresholds", {})
-        self.feature_importances = self.bundle.get("feature_importances", {})
+        self.bundle_version = "model_artifacts_v2"
+        self.models: Dict[str, Any] = {}
+        self.thresholds: Dict[str, float] = {}
+        self.feature_importances: Dict[str, Any] = {}
+        for key, spec in MODEL_TARGETS.items():
+            bundle = self._predict.load_target(spec["artifact"], artifacts=artifacts)
+            self.models[key] = {
+                "artifact": spec["artifact"], "bundle": bundle,
+                "feature_names": bundle["features"],
+                "model": _CalibratedModel(self._predict, bundle),
+            }
+            self.thresholds[key] = bundle["threshold"]
+            gains = bundle["spec"].get("top_features_gain_share", {})
+            self.feature_importances[key] = [
+                {"feature": f, "gain_share": v} for f, v in gains.items()]
 
         # 11 Physiological Organ Detectors
         self.organ_detectors = [
@@ -220,7 +317,7 @@ class SeverityAgent:
             HemodynamicDetector(),
             RenalDetector(),
             NeurologicalDetector(),
-            SepsisDetector(),
+            SirsLactateScreen(),
             HepaticDetector(),
             CoagulationDetector(),
             MetabolicDetector(),
@@ -231,22 +328,22 @@ class SeverityAgent:
 
         # 16 Clinical Syndrome Pattern Evaluators
         self.pattern_evaluators = [
-            SepticShockPattern(),
-            ARDSPattern(),
-            AKIPattern(),
-            MOFPattern(),
-            NeuroRespiratoryPattern(),
-            CardiogenicShockPattern(),
-            HemorrhagicShockPattern(),
-            DICPattern(),
-            DeliriumPattern(),
-            RefractoryShockPattern(),
-            Type1RespiratoryFailurePattern(),
-            Type2RespiratoryFailurePattern(),
-            HepatorenalSyndromePattern(),
-            PostoperativeDeteriorationPattern(),
+            SirsPerfusionFlagPattern(),
+            HypoxemiaFlagPattern(),
+            RenalDysfunctionFlagPattern(),
+            MultiSystemDysfunctionPattern(),
+            ReducedConsciousnessRespiratoryPattern(),
+            NarrowPulsePressureHypotensionPattern(),
+            AnemiaHypotensionPattern(),
+            ThrombocytopeniaCoagulopathyPattern(),
+            ReducedConsciousnessPattern(),
+            HypotensionWithVasopressorPattern(),
+            HypoxemiaWithoutHypercapniaPattern(),
+            HypercapniaAcidemiaPattern(),
+            CombinedHepaticRenalPattern(),
+            SurgicalAdmissionInstabilityPattern(),
             SevereAcidemiaPattern(),
-            HyperosmolarCrisisPattern()
+            HyperglycemiaAcidemiaPattern()
         ]
 
         # Auxiliary Specialized Cognitive Engines
@@ -258,7 +355,7 @@ class SeverityAgent:
         self.trend_analyzer = TrendAnalyzer()
         self.similarity_engine = PatientSimilarityEngine()
         self.recommendation_engine = RecommendationEngine()
-        self.audit_logger = RegulatoryAuditLogger()
+        self.audit_logger = AuditLogger()
 
         # LLM Copilot Advisory Engines
         self.copilot_client = llm_client or LLMClient()
@@ -268,30 +365,35 @@ class SeverityAgent:
         self.what_if = WhatIfSimulator(self.copilot_client)
 
     def predict_probabilities(self, patient_features: Dict[str, Any]) -> Dict[str, float]:
-        """Compute leakage-free multi-target risk probabilities using XGBoost models."""
-        probs = {}
-        for target in ['mortality', 'deterioration', 'severe']:
+        """Calibrated hour-6 probabilities for the models that may score this record.
+
+        Ineligible targets are absent from the dict -- not 0.0, which reads
+        as reassurance, and not None, which breaks comparisons downstream.
+        A model that is missing or fails still raises, because that is an
+        error rather than a patient the question does not apply to.
+        Feature preparation, the pipeline and Platt calibration all live in
+        training/predict.py, so inference cannot drift from training.
+        """
+        eligibility = model_eligibility(patient_features)
+        probs: Dict[str, float] = {}
+        for target in MODEL_TARGETS:
             if target not in self.models:
-                probs[f'p_{target}'] = 0.0
+                raise ModelPredictionError(
+                    f"No '{target}' model loaded (has: {sorted(self.models)}). "
+                    "Refusing to report a risk of 0.0 for a model that is not there.")
+            if eligibility.get(target):
                 continue
-
-            m_info = self.models[target]
-            feat_names = m_info['feature_names']
-            clf = m_info['model']
-
-            x_vec = np.array(
-                [[patient_features.get(f, np.nan) for f in feat_names]],
-                dtype=np.float32
-            )
-
             try:
-                p_val = float(clf.predict_proba(x_vec)[0, 1])
+                p_val = float(self._predict.predict(
+                    self.models[target]["bundle"], dict(patient_features))[0])
             except Exception as e:
-                logger.warning(f"Prediction failed for target {target}: {e}")
-                p_val = 0.0
-
+                raise ModelPredictionError(
+                    f"'{target}' model failed to predict: {e!r}. "
+                    "This is an error, not a low-risk patient.") from e
+            if not np.isfinite(p_val) or not 0.0 <= p_val <= 1.0:
+                raise ModelPredictionError(
+                    f"'{target}' model returned {p_val!r}, which is not a probability.")
             probs[f'p_{target}'] = round(p_val, 4)
-
         return probs
 
     def full_assessment(
@@ -308,25 +410,33 @@ class SeverityAgent:
         """
         Perform complete ICU Guard v5.0 clinical reasoning assessment on a single patient.
         """
-        # 1. Model Risk Inference
+        # 1. Model inference. training/predict.py applies the same
+        #    deterministic preparation training used, then the pipeline and
+        #    Platt calibration; eligibility is decided before any scoring.
         probabilities = self.predict_probabilities(patient_features)
+        eligibility = model_eligibility(patient_features)
+
+        # 1b. Rules see cleaned inputs only: canonical names, explicit
+        #     units, implausible values as missing, unrecorded urine as
+        #     missing rather than anuria.
+        rule_features, data_quality_flags = clean_for_rules(patient_features)
 
         # 2. 11 Organ System Evaluations
         organ_assessments: Dict[str, OrganAssessment] = {}
         for detector in self.organ_detectors:
-            organ_assessments[detector.name] = detector.assess(patient_features)
+            organ_assessments[detector.name] = detector.assess(rule_features)
 
         # 3. 16 Syndrome Pattern Evaluations
         patterns: List[PatternMatch] = []
         for evaluator in self.pattern_evaluators:
-            patterns.append(evaluator.evaluate(organ_assessments, patient_features))
+            patterns.append(evaluator.evaluate(organ_assessments, rule_features))
 
         # 4. 6-Layer Clinical Sanity Validation
         validation = self.validator.validate(
             probabilities=probabilities,
             organ_assessments=organ_assessments,
-            vitals=patient_features,
-            top_shap_features=self.feature_importances
+            vitals=rule_features,
+            bundle_feature_importances=self.feature_importances
         )
 
         # 5. Non-Downgrading Severity Arbitration & Safety Overrides
@@ -334,7 +444,7 @@ class SeverityAgent:
             probabilities=probabilities,
             organ_assessments=organ_assessments,
             patterns=patterns,
-            vitals=patient_features
+            vitals=rule_features
         )
 
         # 6. Causality, Trajectory, and Differential Reasoning
@@ -342,7 +452,7 @@ class SeverityAgent:
             probabilities=probabilities,
             organ_assessments=organ_assessments,
             patterns=patterns,
-            vitals=patient_features
+            vitals=rule_features
         )
 
         # 7. Uncertainty Quantification
@@ -356,19 +466,19 @@ class SeverityAgent:
             )
 
         # 8. Actionable Clinical Recommendations
-        recommendations: Optional[ActionablePlan] = None
+        recommendations: Optional[ReviewPlan] = None
         if enable_recommendations:
             recommendations = self.recommendation_engine.generate_plan(
                 severity_tier=severity.final_tier,
                 organ_assessments=organ_assessments,
                 patterns=patterns,
-                vitals=patient_features
+                vitals=rule_features
             )
 
         # 9. Dynamic Trends Analysis
         trends: Optional[PatientTrendReport] = None
         if enable_trends:
-            trends = self.trend_analyzer.analyze(patient_features)
+            trends = self.trend_analyzer.analyze(rule_features)
 
         # 10. Patient Similarity Matching (Optional)
         similar_cases: Optional[SimilarityReport] = None
@@ -404,7 +514,7 @@ class SeverityAgent:
             reasoning=reasoning,
             validation=validation,
             uncertainty=uncertainty,
-            recommendations=recommendations
+            recommendations=recommendations, eligibility=eligibility
         )
 
         ar_report = self.narrative_generator.generate_arabic_report(
@@ -416,7 +526,7 @@ class SeverityAgent:
             reasoning=reasoning,
             validation=validation,
             uncertainty=uncertainty,
-            recommendations=recommendations
+            recommendations=recommendations, eligibility=eligibility
         )
 
         # 13. Optional Copilot Review & SBAR
@@ -427,10 +537,10 @@ class SeverityAgent:
                 "severity_tier": severity.final_tier,
                 "overall_score": severity.overall_score,
                 "active_red_flags": severity.active_red_flags,
-                "primary_etiology": reasoning.primary_etiology,
+                "most_prominent_finding": reasoning.most_prominent_finding,
                 "trajectory": reasoning.trajectory,
                 "patterns": [{"name": p.pattern_name} for p in patterns if p.detected],
-                "differential_diagnoses": [{"diagnosis": d.diagnosis_name} for d in reasoning.differential_diagnosis],
+                "review_priorities": [{"finding": d.finding_name, "missing_data": d.missing_data} for d in reasoning.review_priorities],
                 "recommended_action": severity.recommended_clinical_action
             }
             copilot_rev = self.reviewer.review(partial_dict, patient_features)
@@ -452,7 +562,9 @@ class SeverityAgent:
             similar_cases=similar_cases,
             audit_record=audit_record,
             copilot_review=copilot_rev,
-            sbar_handoff=sbar_doc
+            sbar_handoff=sbar_doc,
+            data_quality_flags=data_quality_flags,
+            model_eligibility=eligibility
         )
 
     def batch_assess(
@@ -486,10 +598,16 @@ class SeverityAgent:
                 "patient_id": pid,
                 "severity_tier": assessment.severity.final_tier,
                 "overall_score": assessment.severity.overall_score,
-                "p_mortality": assessment.probabilities.get('p_mortality', 0.0),
-                "p_deterioration": assessment.probabilities.get('p_deterioration', 0.0),
+                # NaN, not 0.0: ineligible is not low risk, and the loader
+                # already renders NaN as not applicable.
+                "p_mortality": assessment.probabilities.get('p_mortality', np.nan),
+                "p_deterioration": assessment.probabilities.get('p_deterioration', np.nan),
+                "mortality_status": assessment.model_eligibility.get('mortality') or "",
+                "deterioration_status": assessment.model_eligibility.get('deterioration') or "",
                 "active_red_flags_count": len(assessment.severity.active_red_flags),
                 "active_patterns": [p.pattern_name for p in assessment.patterns if p.detected],
+                "insufficient_systems": assessment.severity.insufficient_systems,
+                "rules_version": assessment.rules_version,
                 "recommended_action": assessment.severity.recommended_clinical_action
             })
 

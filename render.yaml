@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: icu-guard-demo
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: ICU_GUARD_HOST
+        value: 0.0.0.0
+      - key: ICU_GUARD_STORAGE_SECRET
+        generateValue: true
+      - key: ICU_GUARD_ACCESS_USERNAME
+        value: doctor
+      - key: ICU_GUARD_ACCESS_PASSWORD
+        sync: false

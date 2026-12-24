@@ -1,11 +1,9 @@
-"""
-ICU Guard v5.0 — Patient Case Similarity & Outcome Retrieval Engine
-===================================================================
-Identifies nearest neighbor clinical presentation matches from historical ICU cohorts:
-1. Multi-Dimensional Clinical Presentation Vectorization
-2. Cosine & Normalized Euclidean Distance Matching
-3. Empirical Historical Outcome Aggregation (True Deterioration & Mortality in Similar Cohort)
-4. Case-Based Clinical Precedent Retrieval for Intensivists
+"""Nearest rows in the demo cohort, with their recorded outcomes.
+
+Missing values are filled with cohort means before distances are computed, so
+two patients can look similar largely because the same measurements are
+absent from both. Outcome counts among neighbours describe a small demo
+sample; they are not a calibrated prediction for anyone.
 """
 
 from dataclasses import dataclass, field
@@ -169,9 +167,11 @@ class PatientSimilarityEngine:
         mort_rate = (sum(m.mortality_outcome for m in matches) / max(1, len(matches))) * 100.0
 
         insight = (
-            f"Retrieved {len(matches)} closest matching patients from eICU cohort. "
-            f"Among historical precedents: {det_rate:.0f}% suffered acute deterioration within 12h, "
-            f"and {mort_rate:.0f}% suffered in-hospital mortality."
+            f"{len(matches)} nearest rows in the eICU-CRD Demo cohort, after filling "
+            f"missing values with cohort means. Of those rows, {det_rate:.0f}% carry the "
+            f"old deterioration label (organ support at any point, mostly already present at hour 6) and {mort_rate:.0f}% died in "
+            "hospital. These are descriptive counts from a small demo sample, not a "
+            "prediction for this patient."
         )
 
         return SimilarityReport(

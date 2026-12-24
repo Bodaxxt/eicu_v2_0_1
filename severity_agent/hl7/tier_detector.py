@@ -3,7 +3,7 @@ tier_detector.py — Monotonic Non-Downgrading Tier Transition & Alert Detector
 =============================================================================
 Enforces clinical safety non-downgrading semantics: once a patient escalates
 to a higher acuity tier (e.g. MODERATE -> HIGH -> CRITICAL), the clinical tier
-does not silently downgrade, and an escalation event is emitted for bedside alert.
+does not silently downgrade, and an event is recorded for the page.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ class TierChangeEvent:
     timestamp: str
     trigger_reason: str
     mortality_risk: float = 0.0
-    deterioration_risk: float = 0.0
-    severe_risk: float = 0.0
+    deterioration_risk: Optional[float] = None
+    severe_risk: Optional[float] = None
     active_patterns: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -115,9 +115,14 @@ class TierChangeDetector:
                 else:
                     pattern_names.append(str(p))
 
-        det_risk = float(probabilities.get("deterioration_risk", 0.0))
-        mort_risk = float(probabilities.get("mortality_risk", 0.0))
-        sev_risk = float(probabilities.get("severe_risk", 0.0))
+        def _p(*keys):
+            for k in keys:
+                if probabilities.get(k) is not None:
+                    return float(probabilities[k])
+            return None
+        det_risk = _p("deterioration_risk", "p_deterioration")
+        mort_risk = _p("mortality_risk", "p_mortality") or 0.0
+        sev_risk = _p("severe_risk", "p_severe")
 
         # Check for escalation
         if raw_order > prev_order:
@@ -128,8 +133,8 @@ class TierChangeDetector:
             if not trigger:
                 if pattern_names:
                     trigger = f"Pattern detected: {', '.join(pattern_names[:2])}"
-                elif det_risk >= 0.80:
-                    trigger = f"Severe deterioration risk ({det_risk*100:.1f}%)"
+                elif det_risk is not None and det_risk >= 0.09:
+                    trigger = f"Deterioration probability above its 90%-specificity rung ({det_risk*100:.1f}%)"
                 else:
                     trigger = f"Acuity threshold crossed ({norm_raw})"
 

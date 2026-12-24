@@ -1,11 +1,11 @@
-"""
-ICU Guard v5.0 — Regulatory Audit & Decision Provenance Logger
-=============================================================
-Provides FDA SaMD (Software as a Medical Device) / EU MDR-compliant audit logging:
-1. Cryptographically Verifiable Hash-Chained Audit Ledger (SHA-256)
-2. Immutable Snapshot of Inputs, Model Predictions, and Decision Overrides
-3. Safety Override & Absolute Red Flag Provenance Tracking
-4. Tamper-Evident Record Verification for Clinical Governance & Regulatory Inspections
+"""A local, hash-chained log of what the prototype produced.
+
+Each record hashes its inputs and links to the previous record, so edits to
+the file are detectable. That is useful provenance for a student project and
+nothing more. It is not regulatory compliance: this project has no intended
+clinical use, no risk management file, no description, no quality
+system and no review by any competent authority. Earlier claims of FDA SaMD
+or EU MDR compliance were removed for exactly that reason.
 """
 
 from dataclasses import dataclass, asdict
@@ -41,8 +41,8 @@ class AuditRecord:
         return json.dumps(asdict(self), indent=2)
 
 
-class RegulatoryAuditLogger:
-    """Maintains a secure, hash-chained regulatory audit ledger in local storage."""
+class AuditLogger:
+    """Hash-chained local provenance log. Not a regulatory record."""
 
     def __init__(self, log_path: Optional[str] = None):
         self.log_path = log_path or "e:/eicu_v2_0_1.sqlite3/severity_agent/audit_ledger.jsonl"

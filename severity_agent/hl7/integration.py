@@ -2,10 +2,10 @@
 integration.py — ICU Guard Bridge & Orchestration Layer
 ========================================================
 Connects MLLP Receiver, HL7 Parser, Device Manager, and Feature Extractor
-directly to the ICU Guard Severity Agent for end-to-end real-time clinical assessment.
+to the prototype's rules for a local end-to-end experiment.
 
 Flow:
-    Bedside Devices (HL7 ORU^R01)
+    Hand-written or generated HL7 text (ORU^R01)
       ──> MLLP HL7Receiver
         ──> HL7Parser
           ──> DeviceManager & PatientDataBuffer
@@ -36,7 +36,7 @@ class ICUGuardBridge:
     End-to-End Orchestrator connecting MLLP telemetry to the Severity Agent.
     """
 
-    DEFAULT_BUNDLE_PATH = "model_artifacts/icu_guard_v4_2_agent_bundle.pkl"
+    DEFAULT_BUNDLE_PATH = "model_artifacts_v2"
 
     def __init__(
         self,

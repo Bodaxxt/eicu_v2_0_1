@@ -1,5 +1,5 @@
 """
-feature_extractor.py — Clinical Feature Engineering from Bedside HL7 Feeds
+feature_extractor.py — Feature extraction from HL7 text
 ==========================================================================
 Extracts the exact 154 feature set required by the ICU Guard XGBoost model
 and clinical rule detectors from longitudinal observations in PatientDataBuffer.

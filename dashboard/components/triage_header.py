@@ -7,14 +7,11 @@ audit alerts, patient demographics, and navigation action triggers.
 from typing import Dict, Any, Callable, Optional
 from nicegui import ui
 from dashboard.utils.constants import TIER_COLORS, TIER_CRITICAL, TIER_HIGH, TIER_MODERATE, TIER_STABLE
+from dashboard.utils.tier_language import tier_explanation
 
 
-TIER_NUMBERS = {
-    TIER_STABLE: 0,
-    TIER_MODERATE: 1,
-    TIER_HIGH: 2,
-    TIER_CRITICAL: 3,
-}
+# Tier numbers are gone on purpose: this page numbered CRITICAL as 3 while
+# the cohort list called it Tier 1, so one patient carried two numbers.
 
 
 def render_triage_header(
@@ -34,8 +31,7 @@ def render_triage_header(
     patient_dict = patient if isinstance(patient, dict) else {}
     sev = getattr(assessment, "severity", assessment)
     final_tier = getattr(sev, "final_tier", "STABLE")
-    tier_color = TIER_COLORS.get(final_tier, "#32CD32")
-    tier_num = TIER_NUMBERS.get(final_tier, 0)
+    tier_color = TIER_COLORS.get(final_tier, "#178A50")
     overall_score = getattr(sev, "overall_score", 0.0)
 
     cb_sbar = on_sbar or (lambda: None)
@@ -44,58 +40,65 @@ def render_triage_header(
 
     with ui.card().classes(
         "w-full glass-card-elevated p-6 flex flex-col gap-4 border"
-    ).style(f"border-color: {tier_color}88; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);"):
+    ).style(f"border-color: #cfdde0; border-left: 6px solid {tier_color}; background: #ffffff;"):
         # Top Bar: Patient ID + Actions
         with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
             with ui.row().classes("items-center gap-4"):
                 pid = patient_dict.get('id', 'N/A')
                 ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to(f"/live_monitor?patient_id={pid}")).props(
-                    "flat round color=cyan-4"
-                ).tooltip("Return to Live Bedside Monitor")
+                    "flat round color=teal-7"
+                ).tooltip("Back to the synthetic monitor")
 
                 with ui.column().classes("gap-0"):
                     with ui.row().classes("items-center gap-2"):
-                        ui.label(f"PATIENT #{pid}").classes("text-2xl font-black text-white font-mono tracking-wide")
-                        ui.badge(f"TIER {tier_num} • {final_tier}").style(
+                        ui.label(f"Record #{pid}").classes("text-[28px] leading-none font-black tracking-tight text-slate-900")
+                        ui.badge(final_tier, color="transparent").style(
                             f"border: 1px solid {tier_color}; color: {tier_color}; background-color: {tier_color}22; font-weight: 800; font-size: 0.85rem; padding: 4px 12px; letter-spacing: 0.05em;"
                         )
                     ui.label(
-                        f"Age: {patient_dict.get('age', 'N/A')} • Gender: {patient_dict.get('gender', 'N/A')} • APACHE IV: {patient_dict.get('apache', 'N/A')} • Severity Index: {overall_score:.1f}/10"
-                    ).classes("text-xs text-slate-400 font-mono")
+                        f"Age {patient_dict.get('age', 'N/A')} · Sex code {patient_dict.get('gender', 'N/A')} · APACHE IV {patient_dict.get('apache', 'N/A')} · Hand-weighted index {overall_score:.1f}/10"
+                    ).classes("text-[13px] text-slate-500 mt-1")
+                    ui.label(tier_explanation(final_tier)).classes(
+                        "text-xs font-bold mt-1"
+                    ).style(f"color:{tier_color}")
 
             # Quick Action Buttons
             with ui.row().classes("items-center gap-2 flex-wrap"):
-                ui.button("SBAR Handoff", icon="description", on_click=cb_sbar).props("outline color=cyan-3").classes(
+                ui.button("SBAR-shaped summary", on_click=cb_sbar).props("outline color=secondary").classes(
                     "font-bold text-xs"
                 )
-                ui.button("Bedside Copilot", icon="smart_toy", on_click=cb_chat).props("outline color=cyan-3").classes(
+                ui.button("Explain this output", on_click=cb_chat).props("outline color=secondary").classes(
                     "font-bold text-xs"
                 )
-                ui.button("Export PDF Report", icon="picture_as_pdf", on_click=cb_pdf).props("unelevated color=primary").classes(
+                ui.button("Export PDF", on_click=cb_pdf).props("unelevated color=primary text-color=white").classes(
                     "font-bold text-xs px-4"
                 )
 
-        # Safety Override & Escalation Audit Notice
+        insufficient = getattr(sev, "insufficient_systems", []) or []
+        if insufficient:
+            ui.label(f"Insufficient data for {len(insufficient)} system(s): {', '.join(insufficient)}. "
+                     "The tier rests on the rest.").classes("text-xs text-slate-700")
+        # Why the tier moved
         if sev.escalation_occurred:
-            with ui.row().classes("w-full items-center gap-3 p-3 rounded-lg bg-rose-950/40 border border-rose-600/50"):
-                ui.icon("emergency", size="24px", color="rose-400")
+            with ui.row().classes("w-full items-center gap-3 p-3 rounded-lg bg-rose-50/40 border border-rose-600/50"):
+                ui.icon("emergency", size="24px", color="rose-600")
                 with ui.column().classes("gap-0 flex-1"):
-                    ui.label("CLINICAL SAFETY ARBITRATION OVERRIDE TRIGGERED").classes(
-                        "text-xs font-bold text-rose-300 tracking-wider"
+                    ui.label("RULES RAISED THE TIER ABOVE THE MODEL ALONE").classes(
+                        "text-xs font-bold text-rose-700 tracking-wider"
                     )
-                    reasons = " | ".join(sev.escalation_reasons) if sev.escalation_reasons else "Non-downgrading critical organ failure override."
-                    ui.label(f"ML Baseline: {sev.ml_base_tier} → Escalated to: {final_tier} ({reasons})").classes(
-                        "text-xs text-rose-200"
+                    reasons = " | ".join(sev.escalation_reasons) if sev.escalation_reasons else "Rule flags exceeded the model tier."
+                    ui.label(f"Model tier {sev.ml_base_tier} → {final_tier}. {reasons}").classes(
+                        "text-xs text-rose-700"
                     )
         elif sev.active_red_flags:
-            with ui.row().classes("w-full items-center gap-3 p-3 rounded-lg bg-amber-950/40 border border-amber-600/50"):
-                ui.icon("warning", size="24px", color="amber-400")
+            with ui.row().classes("w-full items-center gap-3 p-3 rounded-lg bg-amber-50/40 border border-amber-600/50"):
+                ui.icon("warning", size="24px", color="amber-700")
                 ui.label(f"Active Physiological Red Flags: {', '.join(sev.active_red_flags)}").classes(
-                    "text-xs text-amber-200 font-medium"
+                    "text-xs text-amber-800 font-medium"
                 )
         else:
-            with ui.row().classes("w-full items-center gap-2 p-2 rounded bg-emerald-950/30 border border-emerald-600/30"):
-                ui.icon("check_circle", size="18px", color="emerald-400")
-                ui.label("Safety Validation Coherent: ML probabilities and organ detector grades in physiological equilibrium.").classes(
-                    "text-xs text-emerald-300 font-mono"
+            with ui.row().classes("w-full items-center gap-2 p-2 rounded bg-emerald-50/30 border border-emerald-600/30"):
+                ui.icon("check_circle", size="18px", color="emerald-700")
+                ui.label("No rule raised the tier above the model. That is agreement between two imperfect layers, not validation.").classes(
+                    "text-xs text-emerald-700"
                 )

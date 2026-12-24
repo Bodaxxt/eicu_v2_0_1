@@ -1,11 +1,9 @@
-"""
-ICU Guard v5.0 — SBAR Clinical Shift Handoff Generator
-======================================================
-Produces structured, standardized nursing and intensivist shift handoff reports:
-- Situation: Patient triage tier, acute status, and chief concern
-- Background: Comorbidities, unit admission pathway, and baseline parameters
-- Assessment: Multi-organ failure breakdown, active patterns, and ML trajectory
-- Recommendation: Immediate bedside tasks, monitoring frequency, and escalation triggers
+"""An SBAR-shaped summary of one historical record, for teaching.
+
+The structure is borrowed because it is readable, not because this is a
+handoff. The record is a six-hour aggregate from a demo cohort, the
+recommendation section contains review flags only, and no monitoring
+frequency, escalation trigger or treatment appears anywhere in it.
 """
 
 from typing import Dict, Any, Optional
@@ -16,7 +14,7 @@ from severity_agent.llm_copilot.safety import PHIScrubber, stamp_advisory
 
 
 class SBARGenerator:
-    """Generates standardized SBAR clinical handoff documentation."""
+    """SBAR-shaped teaching summary of a historical record."""
 
     def __init__(self, client: Optional[LLMClient] = None):
         self.client = client or LLMClient()
@@ -27,16 +25,16 @@ class SBARGenerator:
         patient_vitals: Dict[str, Any],
         shift_notes: str = ""
     ) -> str:
-        """Produce structured SBAR handoff report."""
+        """Build the summary from rule flags and recorded extremes."""
         clean_vitals = PHIScrubber.sanitize_features(patient_vitals)
 
         tier = assessment_summary.get('severity_tier', 'MODERATE')
         score = assessment_summary.get('overall_score', 5.0)
         trajectory = assessment_summary.get('trajectory', 'STABLE')
-        primary = assessment_summary.get('primary_etiology', 'Systemic Stress')
+        primary = assessment_summary.get('most_prominent_finding', 'Systemic Stress')
         red_flags = assessment_summary.get('active_red_flags', [])
         patterns = [p.get('name') for p in assessment_summary.get('patterns', [])]
-        recommended_action = assessment_summary.get('recommended_action', 'Continue monitoring.')
+        recommended_action = assessment_summary.get('recommended_action', 'No review flag was supplied with this summary.')
 
         # Extract vital sign snapshots
         hr = clean_vitals.get('heartrate_mean', 'N/A')
@@ -58,29 +56,30 @@ class SBARGenerator:
         # Deterministic SBAR template
         sbar_text = f"""
 ================================================================================
-  SBAR CRITICAL CARE SHIFT HANDOFF REPORT
+  SBAR-SHAPED SUMMARY OF A HISTORICAL RECORD (NOT A HANDOFF)
 ================================================================================
 [S] SITUATION:
 - Patient Triage Level: {tier} (Composite Severity Score: {score:.1f}/10.0)
-- Current Trajectory: {trajectory}
-- Primary Clinical Concern: {primary}
-- Red Flag Life Threats: {'; '.join(red_flags) if red_flags else 'None active'}
+- Trajectory: not assessable from six-hour aggregates
+- Most prominent flag: {primary}
+- Extreme recorded values: {'; '.join(red_flags) if red_flags else 'None active'}
 
 [B] BACKGROUND:
 - Baseline Comorbidities: {comorb_str}
-- Supportive Interventions: {'Vasopressor Infusion Active' if clean_vitals.get('vasopressor_6h') == 1 else 'No continuous vasopressors'}; {'Mechanical Ventilation Active' if clean_vitals.get('ventilation_6h') == 1 else 'Spontaneously breathing'}
-- Additional Shift Notes: {shift_notes if shift_notes else 'Standard ICU surveillance'}
+- Support recorded: {'vasopressor recorded in window (drug and dose unknown)' if clean_vitals.get('vasopressor_6h') == 1 else 'no vasopressor recorded'}; {'ventilation recorded in window (settings unknown)' if clean_vitals.get('ventilation_6h') == 1 else 'no ventilation recorded'}
+- Additional Shift Notes: {shift_notes if shift_notes else 'none'}
 
 [A] ASSESSMENT:
-- Bedside Telemetry Snapshot: HR Mean={hr} bpm | MAP Min={bp} mmHg | RR Max={rr} /min | SaO2 Min={sao2}%
-- Laboratory Clearance: Serum Creatinine Max={cr} mg/dL | Serum Lactate Max={lactate} mmol/L
-- Active Clinical Syndromes: {', '.join(patterns) if patterns else 'No complex syndromic patterns detected'}
-- Subsystem Integrity: Evaluated across 11 physiological organ systems.
+- Window aggregates (extremes may not be simultaneous): HR Mean={hr} bpm | MAP Min={bp} mmHg | RR Max={rr} /min | SaO2 Min={sao2}%
+- Laboratory extremes: Serum Creatinine Max={cr} mg/dL | Serum Lactate Max={lactate} mmol/L
+- Flags that fired together: {', '.join(patterns) if patterns else 'none on the data available'}
+- Systems not assessed: {', '.join(assessment_summary.get('insufficient_systems', []) or []) or 'none'}
 
-[R] RECOMMENDATION:
-- Immediate Priority: {recommended_action}
-- Monitoring Frequency: Vital signs q1h; repeat arterial blood gas and lactate in 2-4 hours.
-- Escalation Triggers: Notify on-call intensivist if MAP < 65 mmHg, Urine output < 0.5 mL/kg/h for 2 consecutive hours, or SaO2 < 90%.
+[R] REVIEW FLAGS (no treatment is recommended):
+- {recommended_action}
+- Two calibrated hour-6 models; deterioration is exploratory and absent where organ support had already started. APACHE still wins on mortality.
+- Missing from this data entirely: infection, FiO2, PEEP, imaging, baseline
+  creatinine, ketones, D-dimer, fibrinogen and drugs.
 ================================================================================
 """
         return stamp_advisory(sbar_text.strip())

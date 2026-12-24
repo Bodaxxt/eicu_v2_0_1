@@ -41,29 +41,29 @@ def open_sbar_modal(
         return
 
     with ui.dialog() as dialog, ui.card().style(
-        "background: #0f172a; border: 1px solid #334155; border-radius: 14px; "
+        "background: #f4f8f8; border: 1px solid #d5e3e6; border-radius: 14px; "
         "max-width: 780px; width: 100%; padding: 24px;"
     ):
         # ── Header ─────────────────────────────────────────────────────────────
         with ui.row().classes("items-center gap-3 mb-4"):
-            ui.icon("swap_horiz", size="28px").style("color: #06b6d4;")
+            ui.icon("swap_horiz", size="28px").style("color: #008c95;")
             with ui.column().classes("gap-0"):
-                ui.label("SBAR Clinical Shift Handoff").style(
-                    "color: #f1f5f9; font-size: 18px; font-weight: 700;"
+                ui.label("SBAR-shaped summary of a historical record").style(
+                    "color: #0b2530; font-size: 18px; font-weight: 700;"
                 )
-                ui.label("Situation · Background · Assessment · Recommendation").style(
-                    "color: #64748b; font-size: 12px;"
+                ui.label("Teaching structure only · not a handoff · review flags, no treatment").style(
+                    "color: #5a6b73; font-size: 12px;"
                 )
             ui.space()
             ui.button(icon="close", on_click=dialog.close).props("flat dense round").style(
-                "color: #64748b;"
+                "color: #5a6b73;"
             )
 
         # ── SBAR sections coloured ─────────────────────────────────────────────
         _render_sbar_sections(sbar_text)
 
         # ── Actions ────────────────────────────────────────────────────────────
-        ui.separator().style("margin: 16px 0; border-color: #334155;")
+        ui.separator().style("margin: 16px 0; border-color: #d5e3e6;")
         with ui.row().classes("gap-2 justify-end"):
             async def _copy():
                 await ui.run_javascript(
@@ -74,18 +74,18 @@ def open_sbar_modal(
             async def _download():
                 ui.download(
                     sbar_text.encode("utf-8"),
-                    filename="SBAR_Handoff.txt",
+                    filename="SBAR_shaped_summary.txt",
                     media_type="text/plain",
                 )
 
             ui.button("Copy", icon="content_copy", on_click=_copy).props("outline").style(
-                "color: #06b6d4; border-color: #06b6d4;"
+                "color: #008c95; border-color: #008c95;"
             )
             ui.button("Download .txt", icon="download", on_click=_download).style(
-                "background: #0e7490; color: white;"
+                "background: #008c95; color: white;"
             )
             ui.button("Close", on_click=dialog.close).style(
-                "background: #1e293b; color: #94a3b8;"
+                "background: #ffffff; color: #5a6b73;"
             )
 
     dialog.open()
@@ -101,8 +101,8 @@ def _render_sbar_sections(sbar_text: str) -> None:
     }
 
     with ui.scroll_area().style(
-        "height: 420px; border: 1px solid #1e3a5f; border-radius: 8px; "
-        "background: rgba(0,0,0,0.25); padding: 4px;"
+        "height: 420px; border: 1px solid #d5e3e6; border-radius: 8px; "
+        "background: #f4f8f8; padding: 4px;"
     ):
         lines = sbar_text.split("\n")
         current_color = "#94a3b8"

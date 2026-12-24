@@ -1,14 +1,12 @@
-"""
-ICU Guard v5.0 — LLM Copilot Bedside Clinical Chat
-==================================================
-Conversational interface allowing critical care clinicians to query patient physiological status,
-guidelines, medication dosing adjustments, and differential rationale.
+"""Questions about what the prototype produced, and nothing beyond that.
 
-Features:
-- Dual-Mode: Online AI generation (OpenAI, Azure, Gemini, Ollama) + Pure Python fallback.
-- Context-grounded responses rooted in the current patient's vital signs and organ assessments.
-- Strict Zero-PHI enforcement before any remote inference.
-- Multi-turn clinical conversation support.
+The chat explains rule flags, missing data and label limits. It does not
+answer treatment or dosing questions, online or offline: the system prompt
+forbids them, the offline path declines them explicitly, and the output
+filter in safety.py withholds any model response that carries a dose or an
+order anyway. Free text is scrubbed for obvious identifiers, which is
+reduction rather than a privacy guarantee, so identifying details should
+never be typed here.
 """
 
 from typing import Dict, Any, List, Optional
@@ -16,13 +14,14 @@ import json
 import logging
 
 from severity_agent.llm_copilot.client import BaseLLMClient, AutoClient, LLMClient, AUTO_FALLBACK_MARKER
-from severity_agent.llm_copilot.safety import PHIScrubber, stamp_advisory
+from severity_agent.llm_copilot.safety import PHIScrubber, stamp_advisory, SYSTEM_GUARDRAILS
+from severity_agent.clinical_language import DISCLAIMER
 
 logger = logging.getLogger(__name__)
 
 
 class BedsideClinicalChat:
-    """Answers physician queries regarding patient status, lab interpretation, and guidelines."""
+    """Explains prototype output; declines treatment questions."""
 
     def __init__(self, client: Optional[BaseLLMClient] = None):
         self.client = client or AutoClient()
@@ -49,7 +48,7 @@ class BedsideClinicalChat:
 [PATIENT PHYSIOLOGICAL CONTEXT]
 - Severity Tier: {assessment_summary.get('severity_tier')}
 - Trajectory: {assessment_summary.get('trajectory')}
-- Primary Etiology: {assessment_summary.get('primary_etiology')}
+- Most prominent flag: {assessment_summary.get('most_prominent_finding')}
 - Active Red Flags: {assessment_summary.get('active_red_flags')}
 - Current Vitals & Labs:
 {json.dumps({k: v for k, v in clean_vitals.items() if v is not None and not str(v).lower() == 'nan'}, indent=2)}
@@ -57,16 +56,13 @@ class BedsideClinicalChat:
 [CONVERSATION HISTORY]
 {self._format_history() if include_history and self.history else "None (New Session)"}
 
-[PHYSICIAN QUESTION]
+[QUESTION]
 {question}
 
-Provide a direct, authoritative critical care response backed by established guidelines (SSC 2021, KDIGO, Berlin).
-Be concise, evidence-based, and focused on patient safety.
+Explain only what the prototype computed and what its data cannot support.
+If the question asks for treatment, a dose or a diagnosis, decline and name the missing data.
 """
-        system = (
-            "You are an ICU Clinical Copilot providing evidence-based bedside answers to treating critical care physicians. "
-            "Prioritize patient stabilization, physiological rationale, and protocol adherence. Always maintain advisory tone."
-        )
+        system = SYSTEM_GUARDRAILS
 
         # 1. Online Execution Attempt
         if self.client.is_online:
@@ -86,7 +82,7 @@ Be concise, evidence-based, and focused on patient safety.
                     "Falling back to pure Python clinical rules."
                 )
 
-        # 2. Pure Python Offline Fallback (Guaranteed Resilience)
+        # 2. Offline fallback (rule-based text, no model call)
         offline_ans = self._deterministic_answer(question, assessment_summary, clean_vitals)
         self.history.append({"role": "user", "content": question})
         self.history.append({"role": "assistant", "content": offline_ans})
@@ -98,53 +94,55 @@ Be concise, evidence-based, and focused on patient safety.
         assessment_summary: Dict[str, Any],
         vitals: Dict[str, Any]
     ) -> str:
-        """Produce deterministic, guidelines-grounded response for common critical care questions."""
+        """Offline explanation of flags and limits."""
         q_lower = question.lower()
         tier = assessment_summary.get('severity_tier', 'MODERATE')
-        primary = assessment_summary.get('primary_etiology', 'Systemic Stress')
-        red_flags = assessment_summary.get('active_red_flags', [])
-
-        if "fluid" in q_lower or "bolus" in q_lower:
+        primary = assessment_summary.get('most_prominent_finding', 'no rule flag')
+        red_flags = assessment_summary.get('active_red_flags', []) or []
+        insufficient = assessment_summary.get('insufficient_systems', []) or []
+        treatment_words = ("fluid", "bolus", "antibiotic", "culture", "vasopressor",
+                           "norepinephrine", "dose", "dosing", "insulin", "dialysis",
+                           "transfus", "intubat", "ventilator setting", "treat", "drug",
+                           "medication", "protocol", "bundle", "should we", "give")
+        if any(w in q_lower for w in treatment_words):
             ans = (
-                "Surviving Sepsis guidelines recommend 30 mL/kg balanced crystalloids for septic hypoperfusion "
-                "within the first 3 hours. Subsequent resuscitation should be guided by dynamic measures of fluid "
-                "responsiveness (passive leg raise or stroke volume variation) to prevent pulmonary edema."
+                "I can't answer treatment questions, and this prototype shouldn't be "
+                "asked to. Its data has no infection source, medication list, allergies, "
+                "weight basis, FiO2 or PEEP, baseline creatinine or goals of care, and "
+                "its rule flags are not diagnoses, so any dose or protocol it produced "
+                "would be invented confidence. What it can tell you is which recorded "
+                f"values fired which flags (most prominent here: {primary}) and which "
+                "measurements are missing."
             )
-        elif "antibiotic" in q_lower or "culture" in q_lower or "infection" in q_lower:
+        elif "why" in q_lower or "tier" in q_lower or "critical" in q_lower or "escalat" in q_lower:
             ans = (
-                "Administer empiric broad-spectrum IV antimicrobials immediately (within 1 hour) after drawing two sets "
-                "of blood cultures (aerobic and anaerobic). Narrow therapy once microbiology data return."
+                f"The tier is **{tier}**. Arbitration takes the highest of the model "
+                "tier and the rule tier, and an extreme recorded value raises it to "
+                f"CRITICAL. Most prominent flag: {primary}. "
+                + (f"Red flags: {'; '.join(red_flags)}. " if red_flags else "No red flag fired. ")
+                + (f"Not assessed: {', '.join(insufficient)}. " if insufficient else "")
+                + "The two models are calibrated at hour 6 and deterioration is exploratory, so "
+                "the tier is a prompt to look, not a clinical classification."
             )
-        elif "vasopressor" in q_lower or "map" in q_lower or "norepinephrine" in q_lower or "blood pressure" in q_lower:
+        elif "missing" in q_lower or "insufficient" in q_lower or "data" in q_lower:
             ans = (
-                "First-line vasopressor is Norepinephrine titrated to maintain target MAP >= 65 mmHg. If norepinephrine "
-                "requirements escalate (> 0.25 mcg/kg/min), add Vasopressin at a fixed dose of 0.03 units/min. Place an arterial line."
-            )
-        elif "kdigo" in q_lower or "renal" in q_lower or "dialysis" in q_lower or "creatinine" in q_lower:
-            ans = (
-                "For KDIGO AKI, immediately discontinue nephrotoxic agents, optimize renal perfusion pressure (target MAP >= 65-70 mmHg), "
-                "maintain strict hourly urine output monitoring. Indications for emergent RRT include refractory hyperkalemia (K > 6.5), "
-                "refractory acidemia (pH < 7.15), and uremic encephalopathy."
-            )
-        elif "why" in q_lower and ("tier" in q_lower or "escalat" in q_lower or "critical" in q_lower):
-            ans = (
-                f"The patient was assigned to tier **{tier}** primarily due to: {primary}. "
-                f"{'Active red flags: ' + ', '.join(red_flags) + '. ' if red_flags else ''}"
-                "The safety arbitration engine ensures high-acuity organ injury and vital instability automatically override "
-                "baseline model probabilities to prevent false-negative underestimation."
+                (f"These systems could not be assessed: {', '.join(insufficient)}. "
+                 if insufficient else "Every system had at least one input. ")
+                + "Beyond that, the cohort never records infection, FiO2, PEEP, imaging, "
+                "baseline creatinine, ketones, D-dimer, fibrinogen or drugs, which is why "
+                "flags carry descriptive names instead of syndrome diagnoses."
             )
         else:
             ans = (
-                f"Patient is currently staged at **{tier}** severity with primary etiology: **{primary}**. "
-                f"{'Immediate life-threat red flags active: ' + '; '.join(red_flags) if red_flags else 'No single catastrophic red flag breached.'} "
-                "Critical care guidelines mandate continuous telemetry monitoring, serial lactate and blood gas review q2-4h, "
-                "and proactive application of organ-protective resuscitation bundles."
+                f"Tier **{tier}**, most prominent flag **{primary}**. "
+                + (f"Red flags: {'; '.join(red_flags)}. " if red_flags else "No red flag fired. ")
+                + DISCLAIMER
             )
 
         provider_note = getattr(self.client, 'provider_name', 'PurePythonOffline')
         return stamp_advisory(
-            f"### CLINICAL COPILOT RESPONSE (BACKEND: {provider_note.upper()})\n\n"
-            f"**Query:** {question}\n\n"
+            f"### PROTOTYPE EXPLANATION (BACKEND: {provider_note.upper()})\n\n"
+            f"**Query:** {PHIScrubber.sanitize_text(question)}\n\n"
             f"**Response:** {ans}"
         )
 
@@ -156,6 +154,6 @@ Be concise, evidence-based, and focused on patient safety.
             role = "Clinician" if msg["role"] == "user" else "Copilot"
             content = msg["content"]
             # Strip watermarks from previous messages in history for token efficiency
-            content_clean = content.split("### CLINICAL COPILOT RESPONSE")[-1].strip() if "###" in content else content[:150]
+            content_clean = content.split("### PROTOTYPE EXPLANATION")[-1].strip() if "###" in content else content[:150]
             lines.append(f"{role}: {content_clean[:180]}")
         return "\n".join(lines)

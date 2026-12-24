@@ -18,19 +18,19 @@ def render_pattern_list(patterns: Any) -> None:
     negative_patterns = [p for p in patterns if not getattr(p, "detected", False)]
 
     with ui.card().classes("w-full glass-card p-4 flex flex-col gap-3"):
-        with ui.row().classes("w-full justify-between items-center border-b border-slate-700/60 pb-2"):
+        with ui.row().classes("w-full justify-between items-center border-b border-teal-100/60 pb-2"):
             with ui.row().classes("items-center gap-2"):
-                ui.icon("hub", size="20px", color="cyan-4")
-                ui.label("16 CLINICAL SYNDROME PATTERN EVALUATORS").classes("text-xs font-bold text-slate-200 tracking-wider")
+                ui.icon("hub", size="20px", color="teal-7")
+                ui.label("16 FLAG COMBINATIONS (NOT DIAGNOSES)").classes("text-xs font-bold text-slate-900 tracking-wider")
 
             ui.badge(
-                f"{len(detected_patterns)} Syndromes Detected",
-                color="rose-900" if detected_patterns else "emerald-950",
-            ).classes("text-xs font-mono")
+                f"{len(detected_patterns)} fired",
+                color="red-1" if detected_patterns else "green-1",
+            ).classes("text-xs font-mono font-bold " + ("text-rose-700" if detected_patterns else "text-emerald-700"))
 
         # 1. Detected Patterns First (Urgent)
         if detected_patterns:
-            ui.label("ACTIVE CLINICAL SYNDROMES (TRIGGERED):").classes("text-[10px] font-bold text-rose-400 tracking-wider")
+            ui.label("FINDINGS THAT OCCURRED TOGETHER:").classes("text-[10px] font-bold text-rose-600 tracking-wider")
             for p in detected_patterns:
                 conf = p.confidence
                 color = TIER_COLORS[TIER_CRITICAL] if conf == "HIGH" else TIER_COLORS[TIER_HIGH]
@@ -41,29 +41,29 @@ def render_pattern_list(patterns: Any) -> None:
                     criteria = getattr(p, "criteria_met", [])
                 contributing = getattr(p, "contributing_organs", [])
 
-                with ui.expansion(f"🚨 {p.pattern_name.upper()} — [{conf} CONFIDENCE]").classes(
-                    "w-full bg-slate-900/90 rounded-lg border border-slate-700 text-xs text-slate-100"
+                with ui.expansion(f"{p.pattern_name} — rule strength {conf.lower()}").classes(
+                    "w-full bg-white/90 rounded-lg border border-teal-100 text-xs text-slate-900"
                 ).style(f"border-left: 4px solid {color};"):
-                    with ui.column().classes("p-3 gap-2 bg-slate-950/60 rounded"):
+                    with ui.column().classes("p-3 gap-2 bg-white/60 rounded"):
                         if recommendation:
-                            ui.label(f"Clinical Guidance: {recommendation}").classes("text-xs text-slate-300")
+                            ui.label(recommendation).classes("text-xs text-slate-700")
                         
                         if criteria:
-                            ui.label("Diagnostic Criteria Satisfied:").classes("text-[10px] font-bold text-slate-400")
+                            ui.label("Recorded values behind the flag:").classes("text-[10px] font-bold text-slate-500")
                             for c in criteria:
-                                ui.label(f"• {c}").classes("text-[11px] text-slate-300 font-mono")
+                                ui.label(f"• {c}").classes("text-[11px] text-slate-700 font-mono")
 
                         if contributing:
                             ui.label(f"Contributing Organ Systems: {', '.join(contributing)}").classes(
-                                "text-[11px] text-cyan-300 font-mono"
+                                "text-[11px] text-teal-700 font-mono"
                             )
 
         # 2. Negative / Cleared Patterns
-        ui.label("CLEARED SYNDROME PATTERNS (NEGATIVE):").classes("text-[10px] font-bold text-slate-400 tracking-wider mt-2")
+        ui.label("DID NOT FIRE ON AVAILABLE DATA (NOT EVIDENCE OF ABSENCE):").classes("text-[10px] font-bold text-slate-500 tracking-wider mt-2")
         with ui.row().classes("w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2"):
             for p in negative_patterns:
                 with ui.card().classes(
-                    "bg-slate-900/50 p-2.5 rounded-lg border border-slate-800/80 flex flex-row items-center justify-between"
+                    "bg-white/50 p-2.5 rounded-lg border border-teal-100/80 flex flex-row items-center justify-between"
                 ):
-                    ui.label(p.pattern_name).classes("text-[11px] text-slate-400 truncate max-w-[170px]")
-                    ui.icon("check_circle", size="16px", color="emerald-500").tooltip("Pattern criteria not met (Negative)")
+                    ui.label(p.pattern_name).classes("text-[11px] text-slate-500 truncate max-w-[170px]")
+                    ui.icon("remove_circle_outline", size="16px", color="slate-500").tooltip("Rule did not fire; inputs may simply be missing")

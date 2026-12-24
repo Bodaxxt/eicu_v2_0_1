@@ -1,0 +1,33 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    ICU_GUARD_HOST=0.0.0.0
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app.py multilabel_cohort.csv ./
+COPY dashboard ./dashboard
+COPY severity_agent ./severity_agent
+COPY model_artifacts_v2 ./model_artifacts_v2
+
+RUN rm -rf dashboard/cache/* \
+    && mkdir -p dashboard/cache \
+    && useradd --create-home --uid 10001 icuguard \
+    && chown -R icuguard:icuguard /app
+
+USER icuguard
+EXPOSE 10000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT','10000')}/healthz\", timeout=3)"
+
+CMD ["python", "app.py"]

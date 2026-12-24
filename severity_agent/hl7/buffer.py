@@ -1,7 +1,7 @@
 """
 buffer.py — In-Memory Clinical Time-Series Data Buffer
 ======================================================
-Stores and manages longitudinal bedside observations per patient,
+Stores and manages buffered observations per patient,
 enforcing a rolling 6-hour clinical observation window for ICU Guard features.
 """
 

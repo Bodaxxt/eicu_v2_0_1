@@ -2,7 +2,7 @@
 receiver.py — Asynchronous Multi-Device MLLP HL7 Receiver
 ==========================================================
 High-throughput asynchronous TCP MLLP server receiving continuous telemetry
-from Bedside Monitors, ABG Analyzers, Central Lab, Smart Pumps, and Ventilators.
+shaped like monitor, ABG, lab, pump and ventilator messages.
 """
 
 from __future__ import annotations

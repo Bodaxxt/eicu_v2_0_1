@@ -13,23 +13,24 @@ TIER_STABLE = "STABLE"
 
 ALL_TIERS = [TIER_CRITICAL, TIER_HIGH, TIER_MODERATE, TIER_STABLE]
 
-# Exact Clinical Triage Color Palette as Specified
+# Presentation palette, adjusted for contrast on white
 TIER_COLORS: Dict[str, str] = {
-    TIER_CRITICAL: "#DC143C",   # Crimson / Emergency Red
-    TIER_HIGH: "#FF8C00",       # Dark Orange / Urgent
-    TIER_MODERATE: "#FFD700",   # Golden Yellow / Guarded
-    TIER_STABLE: "#32CD32",     # Lime Green / Low Risk
+    TIER_CRITICAL: "#E63946",   # Presentation red
+    TIER_HIGH: "#E67E22",       # Urgent orange
+    TIER_MODERATE: "#C98A00",   # Guarded amber
+    TIER_STABLE: "#178A50",     # Low-risk green
 }
 
-# Dark Mode Surface & Accent Colors
-THEME_BG = "#0f172a"            # Slate 900
-THEME_CARD_BG = "#1e293b"       # Slate 800
-THEME_SURFACE = "#334155"       # Slate 700
-THEME_TEXT_PRIMARY = "#f8fafc"  # Slate 50
-THEME_TEXT_MUTED = "#94a3b8"    # Slate 400
-THEME_BORDER = "rgba(255, 255, 255, 0.08)"
-THEME_ACCENT_BLUE = "#3b82f6"   # Electric Blue
-THEME_ACCENT_CYAN = "#06b6d4"   # Cyan / Telemetry
+# White presentation theme (matches ICU-Guard-Final.pptx)
+THEME_BG = "#f4f8f8"            # White-dominant page wash
+THEME_CARD_BG = "#ffffff"       # Card surface
+THEME_SURFACE = "#e6f4f5"       # Pale teal surface
+THEME_TEXT_PRIMARY = "#0b2530"  # Presentation ink
+THEME_TEXT_MUTED = "#5a6b73"    # Presentation grey
+THEME_BORDER = "#d5e3e6"
+THEME_ACCENT_BLUE = "#008c95"   # Presentation teal (legacy name)
+THEME_ACCENT_CYAN = "#008c95"   # Presentation teal (legacy name)
+THEME_ACCENT_RED = "#e63946"
 
 # Table Column Definitions for NiceGUI QTable
 PATIENT_TABLE_COLUMNS = [
@@ -50,7 +51,7 @@ PATIENT_TABLE_COLUMNS = [
     },
     {
         "name": "gender",
-        "label": "GENDER",
+        "label": "SEX CODE",
         "field": "gender",
         "align": "center",
         "sortable": True,
@@ -71,14 +72,14 @@ PATIENT_TABLE_COLUMNS = [
     },
     {
         "name": "p_deterioration",
-        "label": "DET. RISK",
-        "field": "p_deterioration_pct",
+        "label": "NEW SUPPORT 24H*",
+        "field": "p_deterioration_sort",  # numeric; the cell shows the formatted text
         "align": "center",
         "sortable": True,
     },
     {
         "name": "actions",
-        "label": "ACTIONS",
+        "label": "OPEN",
         "field": "actions",
         "align": "center",
         "sortable": False,

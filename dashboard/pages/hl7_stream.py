@@ -1,8 +1,10 @@
-"""
-hl7_stream.py — Real-Time HL7 Telemetry Stream & Device Status Page
-===================================================================
-Displays live continuous HL7 v2.5 streams from Bedside Monitors, ABG Analyzers,
-Central Lab LIS, Smart Infusion Pumps, and Mechanical Ventilators.
+"""HL7 simulator and parser debug page. No gateway, no socket, no device.
+
+Five hand-written sample messages are parsed locally, and a button adds
+another generated one. The receiver in severity_agent/hl7 is not imported
+here, so nothing on this page is evidence of interoperability with hospital
+equipment. Connecting the two is a later phase; labelling this honestly is
+this one.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from dashboard.components.device_status import DeviceStatusPanel
 from dashboard.components.hl7_stats import HL7StatsBar
 from hl7_simulator.core.message_builder import HL7MessageBuilder, LOINC
 from severity_agent.hl7.parser import HL7Parser
+from dashboard.components.disclaimer import disclaimer_footer, simulation_banner
 
 
 def hl7_stream_page():
@@ -37,10 +40,10 @@ def hl7_stream_page():
 
     # Pre-populate sample realistic stream messages from the 5 devices
     sample_msgs = [
-        HL7MessageBuilder.monitor_message("224606", "ICU_BED_04", 124.0, 76.0, 38.0, 48.0, 30.0, 84.0, 39.1).to_string(),
-        HL7MessageBuilder.abg_message("224606", "ICU_BED_04", 7.15, 65.0, 31.0, 8.4).to_string(),
+        HL7MessageBuilder.monitor_message("SYNTHETIC-001", "SIMULATED_BED", 124.0, 76.0, 38.0, 48.0, 30.0, 84.0, 39.1).to_string(),
+        HL7MessageBuilder.abg_message("SYNTHETIC-001", "SIMULATED_BED", 7.15, 65.0, 31.0, 8.4).to_string(),
         (
-            HL7MessageBuilder(patient_id="224606", bed_id="ICU_BED_04", sending_application="BBRAUN_SPACE", panel_id="INFUSION_PARAMS")
+            HL7MessageBuilder(patient_id="SYNTHETIC-001", bed_id="SIMULATED_BED", sending_application="BBRAUN_SPACE", panel_id="INFUSION_PARAMS")
             .add_observation(LOINC.NORADRENALINE_RATE, 0.45)
             .add_observation(LOINC.EPINEPHRINE_RATE, 0.25)
             .add_observation(LOINC.PROPOFOL_RATE, 70.0)
@@ -48,7 +51,7 @@ def hl7_stream_page():
             .to_string()
         ),
         (
-            HL7MessageBuilder(patient_id="224606", bed_id="ICU_BED_04", sending_application="DRAEGER_EVITA", panel_id="VENTILATOR_PARAMS")
+            HL7MessageBuilder(patient_id="SYNTHETIC-001", bed_id="SIMULATED_BED", sending_application="DRAEGER_EVITA", panel_id="VENTILATOR_PARAMS")
             .add_observation(LOINC.FIO2, 80.0)
             .add_observation(LOINC.PEEP, 14.0)
             .add_observation(LOINC.TIDAL_VOLUME, 400.0)
@@ -57,7 +60,7 @@ def hl7_stream_page():
             .to_string()
         ),
         (
-            HL7MessageBuilder(patient_id="224606", bed_id="ICU_BED_04", sending_application="ROCHE_COBAS_8000", panel_id="CHEM_PANEL")
+            HL7MessageBuilder(patient_id="SYNTHETIC-001", bed_id="SIMULATED_BED", sending_application="ROCHE_COBAS_8000", panel_id="CHEM_PANEL")
             .add_observation(LOINC.CREATININE, 2.75)
             .add_observation(LOINC.BUN, 52.0)
             .add_observation(LOINC.WBC, 19.5)
@@ -68,6 +71,8 @@ def hl7_stream_page():
         ),
     ]
 
+    import time as _time
+    _t0 = _time.perf_counter()
     for raw in sample_msgs:
         p = HL7Parser.parse(raw)
         if p:
@@ -77,24 +82,25 @@ def hl7_stream_page():
                 if obs.flag in ("HH", "LL"):
                     stream_state["critical_count"] += 1
 
+    stream_state["parse_ms"] = (_time.perf_counter() - _t0) * 1000.0 / max(1, len(sample_msgs))
     stats_bar = HL7StatsBar()
     device_panel = DeviceStatusPanel()
 
     # -------------------------------------------------------------------------
     # 1. Top Header: Demographics, Status, Navigation
     # -------------------------------------------------------------------------
-    with ui.header().classes("w-full bg-slate-900 border-b border-slate-800 px-6 py-2.5 items-center justify-between z-20"):
+    with ui.header().classes("w-full bg-white border-b border-teal-100 px-6 py-2.5 items-center justify-between z-20"):
         with ui.row().classes("items-center gap-4"):
-            ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to("/live_monitor")).props("flat round color=cyan-4").tooltip(
+            ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to("/live_monitor")).props("flat round color=teal-7").tooltip(
                 "Return to Live Monitor"
             )
             with ui.row().classes("items-center gap-2.5"):
-                ui.icon("sensors", size="26px", color="cyan-4")
+                ui.icon("sensors", size="26px", color="teal-7")
                 with ui.column().classes("gap-0"):
                     with ui.row().classes("items-center gap-2"):
-                        ui.label("HL7 TELEMETRY STREAM & INGESTION GATEWAY").classes("text-sm font-extrabold text-slate-100 font-mono tracking-wider")
-                        ui.badge("PORT 6661 MLLP").props("color=emerald outline").classes("text-[10px] font-mono")
-                    ui.label("Multi-Device Egyptian Bedside Interoperability Layer (HL7 v2.5 ORU^R01)").classes("text-xs text-slate-400 font-mono")
+                        ui.label("HL7 SIMULATOR / PARSER DEBUG").classes("text-sm font-extrabold text-slate-900 font-mono tracking-wider")
+                        ui.badge("NO SOCKET OPEN").props("color=emerald outline").classes("text-[10px] font-mono")
+                    ui.label("Hand-written HL7 v2.5 ORU^R01 samples parsed locally · receiver not connected").classes("text-xs text-slate-500 font-mono")
 
         # Center / Right Actions
         with ui.row().classes("items-center gap-3"):
@@ -102,32 +108,32 @@ def hl7_stream_page():
                 "Live Monitor",
                 icon="monitor_heart",
                 on_click=lambda: ui.navigate.to("/live_monitor"),
-            ).props("size=sm outline color=cyan-4").classes("font-mono font-bold")
+            ).props("size=sm outline color=teal-7").classes("font-mono font-bold")
             ui.button(
                 "Patient Registry",
                 icon="people",
                 on_click=lambda: ui.navigate.to("/"),
-            ).props("size=sm flat color=slate-400").classes("font-mono")
+            ).props("size=sm flat color=slate-600").classes("font-mono")
 
     # -------------------------------------------------------------------------
     # 2. Main Page Layout
     # -------------------------------------------------------------------------
-    with ui.column().classes("w-full min-h-screen bg-slate-950 p-6 gap-5"):
+    with ui.column().classes("w-full min-h-screen bg-white p-6 gap-5"):
+        simulation_banner("Five hand-written HL7 samples with a synthetic patient and bed, parsed in this process. No MLLP socket, device or hospital system is connected, and infusion rates inside the samples are invented device data, not recommendations.")
         # Top KPI Stats Banner
         stats_bar.render()
         stats_bar.update(
             total=stream_state["total_count"],
-            throughput=2.5,
             alerts=stream_state["critical_count"],
-            latency_ms=7.8,
+            parse_ms=stream_state.get("parse_ms"),
         )
 
         # Toolbar: Search, Filters & Export
-        with ui.card().classes("w-full bg-slate-900 border border-slate-800 p-3.5 rounded-xl shadow-md"):
+        with ui.card().classes("w-full bg-white border border-teal-100 p-3.5 rounded-xl shadow-md"):
             with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
                 # Left: Modality Filter Buttons
                 with ui.row().classes("items-center gap-1.5"):
-                    ui.label("DEVICE:").classes("text-xs font-bold text-slate-400 font-mono mr-1")
+                    ui.label("DEVICE:").classes("text-xs font-bold text-slate-500 font-mono mr-1")
                     modalities = ["ALL", "MONITOR", "ABG", "LAB", "PUMPS", "VENTILATOR"]
                     filter_btns = {}
 
@@ -136,30 +142,30 @@ def hl7_stream_page():
                         refresh_feed()
 
                     for m in modalities:
-                        btn = ui.button(m, on_click=lambda val=m: set_modality(val)).props("size=xs outline color=cyan-4").classes("font-mono text-[11px]")
+                        btn = ui.button(m, on_click=lambda val=m: set_modality(val)).props("size=xs outline color=teal-7").classes("font-mono text-[11px]")
                         filter_btns[m] = btn
 
                 # Middle: Severity Filter
                 with ui.row().classes("items-center gap-1.5"):
-                    ui.label("FLAG:").classes("text-xs font-bold text-slate-400 font-mono mr-1")
+                    ui.label("FLAG:").classes("text-xs font-bold text-slate-500 font-mono mr-1")
                     flags = ["ALL", "CRITICAL (HH/LL)", "ABNORMAL (H/L)", "NORMAL (N)"]
                     def set_flag(f_val):
                         stream_state["filter_flag"] = f_val
                         refresh_feed()
                     for f in flags:
-                        ui.button(f.split()[0], on_click=lambda val=f: set_flag(val)).props("size=xs flat color=slate-300").classes("font-mono text-[11px]")
+                        ui.button(f.split()[0], on_click=lambda val=f: set_flag(val)).props("size=xs flat color=slate-600").classes("font-mono text-[11px]")
 
                 # Right: Export & Test Packet Trigger
                 with ui.row().classes("items-center gap-2"):
                     ui.button(
-                        "Trigger Test Packet",
+                        "Generate another sample",
                         icon="send",
                         on_click=lambda: inject_test_packet(),
-                    ).props("size=sm color=cyan-6 text-color=slate-950").classes("font-mono font-bold")
+                    ).props("size=sm color=teal-7 text-color=white").classes("font-mono font-bold")
 
                     # Export Dropdown Menu
-                    with ui.button("Export", icon="download").props("size=sm outline color=slate-300").classes("font-mono"):
-                        with ui.menu().classes("bg-slate-900 border border-slate-800 text-slate-200"):
+                    with ui.button("Export", icon="download").props("size=sm outline color=slate-600").classes("font-mono"):
+                        with ui.menu().classes("bg-white border border-teal-100 text-slate-900"):
                             ui.menu_item("Export as JSON", on_click=lambda: export_data("json"))
                             ui.menu_item("Export as CSV", on_click=lambda: export_data("csv"))
                             ui.menu_item("Export Raw HL7", on_click=lambda: export_data("hl7"))
@@ -171,8 +177,8 @@ def hl7_stream_page():
                 with ui.row().classes("w-full items-center justify-between pb-1"):
                     with ui.row().classes("items-center gap-2"):
                         ui.html('<div class="pulse-indicator"></div>')
-                        ui.label("LIVE TELEMETRY INGESTION FEED").classes("text-xs font-bold text-slate-200 font-mono tracking-wider")
-                    feed_counter = ui.label(f"{len(stream_state['messages'])} PACKETS LOADED").classes("text-xs font-mono text-cyan-400 font-semibold")
+                        ui.label("SAMPLE MESSAGES").classes("text-xs font-bold text-slate-900 font-mono tracking-wider")
+                    feed_counter = ui.label(f"{len(stream_state['messages'])} SAMPLES").classes("text-xs font-mono text-teal-700 font-semibold")
 
                 feed_cards_container = ui.column().classes("w-full gap-3")
 
@@ -220,14 +226,14 @@ def hl7_stream_page():
                 card.render()
                 matched_count += 1
 
-        feed_counter.set_text(f"{matched_count} / {len(stream_state['messages'])} PACKETS DISPLAYED")
+        feed_counter.set_text(f"{matched_count} / {len(stream_state['messages'])} SAMPLES SHOWN")
 
     def inject_test_packet():
         """Inject a simulated live packet into feed."""
         import random
         hr = random.uniform(90.0, 130.0)
         map_bp = random.uniform(45.0, 75.0)
-        msg_str = HL7MessageBuilder.monitor_message("224606", "ICU_BED_04", hr, 88.0, 48.0, map_bp, 26.0, 88.0, 38.6).to_string()
+        msg_str = HL7MessageBuilder.monitor_message("SYNTHETIC-001", "SIMULATED_BED", hr, 88.0, 48.0, map_bp, 26.0, 88.0, 38.6).to_string()
         p = HL7Parser.parse(msg_str)
         if p:
             stream_state["messages"].append({"parsed": p.to_dict(), "raw": msg_str})
@@ -237,12 +243,11 @@ def hl7_stream_page():
 
             stats_bar.update(
                 total=stream_state["total_count"],
-                throughput=3.2,
                 alerts=stream_state["critical_count"],
-                latency_ms=7.2,
+                parse_ms=stream_state.get("parse_ms"),
             )
             refresh_feed()
-            ui.notify("Injected live HL7 packet from Philips IntelliVue!", type="positive", timeout=1200)
+            ui.notify("Generated one synthetic monitor message in code.", type="info", timeout=1200)
 
     def export_data(fmt: str):
         """Export buffered stream data."""
@@ -260,5 +265,6 @@ def hl7_stream_page():
             raw_text = "\n\n".join([m["raw"] for m in stream_state["messages"]])
             ui.download(raw_text.encode("utf-8"), filename="raw_hl7_stream.hl7")
 
-    # Initial feed render
+    with ui.column().classes("w-full p-6"):
+        disclaimer_footer()
     refresh_feed()

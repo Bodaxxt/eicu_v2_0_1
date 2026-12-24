@@ -1,6 +1,6 @@
 """
 ICU Guard v5.0 — Application Root Entry Point
-Launches the NiceGUI Clinical Decision Support Dashboard.
+Launches the research-prototype dashboard locally. Not for clinical use.
 """
 
 from dashboard.app import main

@@ -17,36 +17,36 @@ class TrajectoryIndicator:
 
     TRAJECTORY_STYLES = {
         "RAPID_DETERIORATION": {
-            "label": "RAPID DETERIORATION",
+            "label": "RISING FAST (SYNTHETIC)",
             "icon": "bolt",
             "color": "rose-600",
-            "bg": "bg-rose-950/70",
+            "bg": "bg-rose-50/70",
             "border": "border-rose-500",
-            "text": "text-rose-400",
+            "text": "text-rose-600",
         },
         "SLOW_DETERIORATION": {
-            "label": "SLOW DETERIORATION",
+            "label": "RISING (SYNTHETIC)",
             "icon": "trending_up",
             "color": "amber-500",
-            "bg": "bg-amber-950/60",
+            "bg": "bg-amber-50/60",
             "border": "border-amber-500",
-            "text": "text-amber-400",
+            "text": "text-amber-700",
         },
         "IMPROVING": {
-            "label": "IMPROVING / STABILIZING",
+            "label": "FALLING (SYNTHETIC)",
             "icon": "trending_down",
             "color": "emerald-500",
-            "bg": "bg-emerald-950/60",
+            "bg": "bg-emerald-50/60",
             "border": "border-emerald-500",
-            "text": "text-emerald-400",
+            "text": "text-emerald-700",
         },
         "STABLE": {
-            "label": "PHYSIOLOGICALLY STABLE",
+            "label": "LITTLE CHANGE",
             "icon": "verified",
             "color": "cyan-500",
-            "bg": "bg-cyan-950/40",
-            "border": "border-cyan-500/50",
-            "text": "text-cyan-400",
+            "bg": "bg-teal-50/40",
+            "border": "border-teal-500/50",
+            "text": "text-teal-700",
         },
     }
 
@@ -62,30 +62,30 @@ class TrajectoryIndicator:
         """Constructs the UI card for the trajectory indicator."""
         style = self.TRAJECTORY_STYLES.get("STABLE")
 
-        with ui.card().classes("glass-card p-4 rounded-xl border border-slate-800 shadow-lg w-full") as self.container:
+        with ui.card().classes("glass-card p-4 rounded-xl border border-teal-100 shadow-lg w-full") as self.container:
             with ui.row().classes("w-full items-center justify-between"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("speed", size="22px", color="cyan-4")
-                    ui.label("PHYSIOLOGICAL TRAJECTORY").classes("text-xs font-bold text-slate-400 tracking-wider font-mono")
+                    ui.icon("speed", size="22px", color="teal-7")
+                    ui.label("DIRECTION OF THE SYNTHETIC SCORES").classes("text-xs font-bold text-slate-500 tracking-wider font-mono")
 
-                self.confidence_label = ui.badge("Conf: 85%", color="slate-800").classes("text-xs font-mono text-slate-300 border border-slate-700")
+                self.confidence_label = ui.badge("synthetic", color="teal-1").classes("text-xs font-mono text-slate-700 border border-teal-100")
 
             with ui.row().classes("w-full items-center justify-between mt-2 flex-wrap gap-3"):
                 with ui.row().classes(f"items-center gap-2 px-3 py-1.5 rounded-lg border {style['border']} {style['bg']}") as self.badge_box:
-                    self.icon = ui.icon(style["icon"], size="20px", color="cyan-4")
+                    self.icon = ui.icon(style["icon"], size="20px", color="teal-7")
                     self.type_label = ui.label(style["label"]).classes(f"text-sm font-extrabold font-mono {style['text']}")
 
                 with ui.row().classes("items-center gap-4"):
                     with ui.column().classes("gap-0 items-end"):
-                        ui.label("VELOCITY (Δ/hr)").classes("text-[10px] text-slate-400 font-mono")
-                        self.rate_label = ui.label("+0.0%/hr").classes("text-sm font-bold text-slate-200 font-mono")
+                        ui.label("VELOCITY (Δ/hr)").classes("text-[10px] text-slate-500 font-mono")
+                        self.rate_label = ui.label("—").classes("text-sm font-bold text-slate-900 font-mono")
 
                     with ui.column().classes("gap-0 items-end"):
-                        ui.label("TIME TO CRITICAL").classes("text-[10px] text-slate-400 font-mono")
-                        self.countdown_label = ui.label("Nominal").classes("text-sm font-bold text-emerald-400 font-mono")
+                        ui.label("STEPS TO SCENARIO THRESHOLD").classes("text-[10px] text-slate-500 font-mono")
+                        self.countdown_label = ui.label("—").classes("text-sm font-bold text-emerald-700 font-mono")
 
-            self.summary_label = ui.label("Monitoring physiological trajectory continuously...").classes(
-                "text-xs text-slate-400 mt-2 font-mono italic"
+            self.summary_label = ui.label("Nothing has run yet. Start the synthetic scenario to see its scripted curve.").classes(
+                "text-xs text-slate-500 mt-2 font-mono italic"
             )
 
         if initial_trajectory:
@@ -99,12 +99,12 @@ class TrajectoryIndicator:
         style = self.TRAJECTORY_STYLES.get(traj.trajectory_type, self.TRAJECTORY_STYLES["STABLE"])
 
         # Update badge
-        self.badge_box.classes(remove="border-rose-500 bg-rose-950/70 border-amber-500 bg-amber-950/60 border-emerald-500 bg-emerald-950/60 border-cyan-500/50 bg-cyan-950/40")
+        self.badge_box.classes(remove="border-rose-500 bg-rose-50/70 border-amber-500 bg-amber-50/60 border-emerald-500 bg-emerald-50/60 border-teal-500/50 bg-teal-50/40")
         self.badge_box.classes(add=f"{style['border']} {style['bg']}")
 
         self.icon.name = style["icon"]
         self.type_label.text = style["label"]
-        self.type_label.classes(remove="text-rose-400 text-amber-400 text-emerald-400 text-cyan-400")
+        self.type_label.classes(remove="text-rose-600 text-amber-700 text-emerald-700 text-teal-700")
         self.type_label.classes(add=style["text"])
 
         # Rates
@@ -112,29 +112,29 @@ class TrajectoryIndicator:
         sign = "+" if pct_rate > 0 else ""
         self.rate_label.text = f"{sign}{pct_rate:.1f}%/hr"
         if pct_rate > 8.0:
-            self.rate_label.classes(remove="text-slate-200 text-emerald-400 text-amber-400", add="text-rose-400")
+            self.rate_label.classes(remove="text-slate-900 text-emerald-700 text-amber-700", add="text-rose-600")
         elif pct_rate > 2.0:
-            self.rate_label.classes(remove="text-slate-200 text-emerald-400 text-rose-400", add="text-amber-400")
+            self.rate_label.classes(remove="text-slate-900 text-emerald-700 text-rose-600", add="text-amber-700")
         elif pct_rate < -2.0:
-            self.rate_label.classes(remove="text-slate-200 text-rose-400 text-amber-400", add="text-emerald-400")
+            self.rate_label.classes(remove="text-slate-900 text-rose-600 text-amber-700", add="text-emerald-700")
         else:
-            self.rate_label.classes(remove="text-rose-400 text-amber-400 text-emerald-400", add="text-slate-200")
+            self.rate_label.classes(remove="text-rose-600 text-amber-700 text-emerald-700", add="text-slate-900")
 
         # Countdown
         if traj.time_to_critical_minutes is not None:
             mins = int(round(traj.time_to_critical_minutes))
             if mins <= 60:
                 self.countdown_label.text = f"~{mins} mins ⚠️"
-                self.countdown_label.classes(remove="text-emerald-400 text-amber-400", add="text-rose-400")
+                self.countdown_label.classes(remove="text-emerald-700 text-amber-700", add="text-rose-600")
             else:
                 hours = mins // 60
                 rem_mins = mins % 60
                 self.countdown_label.text = f"~{hours}h {rem_mins}m"
-                self.countdown_label.classes(remove="text-emerald-400 text-rose-400", add="text-amber-400")
+                self.countdown_label.classes(remove="text-emerald-700 text-rose-600", add="text-amber-700")
         else:
-            self.countdown_label.text = "Nominal"
-            self.countdown_label.classes(remove="text-rose-400 text-amber-400", add="text-emerald-400")
+            self.countdown_label.text = "not reached in scenario"
+            self.countdown_label.classes(remove="text-rose-600 text-amber-700", add="text-emerald-700")
 
         # Confidence
-        self.confidence_label.text = f"Conf: {int(traj.confidence * 100)}%"
+        self.confidence_label.text = f"line fit {int(traj.confidence * 100)}%"
         self.summary_label.text = traj.summary

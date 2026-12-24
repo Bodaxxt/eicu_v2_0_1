@@ -18,21 +18,21 @@ def render_narrative_view(english_report: Any, arabic_report: str = "") -> None:
     english_report = english_report or ""
     arabic_report = arabic_report or ""
     with ui.card().classes("w-full").style(
-        "background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px;"
+        "background: #ffffff; border: 1px solid #d5e3e6; border-radius: 12px; padding: 20px;"
     ):
         # ── Header ─────────────────────────────────────────────────────────────
         with ui.row().classes("items-center gap-3 mb-4"):
-            ui.icon("description", size="24px").style("color: #06b6d4;")
+            ui.icon("description", size="24px").style("color: #008c95;")
             ui.label("Clinical Narrative Report").style(
-                "color: #f1f5f9; font-size: 16px; font-weight: 700;"
+                "color: #0b2530; font-size: 16px; font-weight: 700;"
             )
             ui.label("Bilingual EN / AR").style(
-                "color: #64748b; font-size: 12px; margin-left: auto;"
+                "color: #5a6b73; font-size: 12px; margin-left: auto;"
             )
 
         # ── Tab switcher ───────────────────────────────────────────────────────
         with ui.tabs().props("dense align=left").style(
-            "color: #818cf8; border-bottom: 1px solid #334155;"
+            "color: #008c95; border-bottom: 1px solid #d5e3e6;"
         ) as tabs:
             tab_en = ui.tab("EN", icon="translate")
             tab_ar = ui.tab("AR", icon="language")
@@ -53,7 +53,7 @@ def _render_report_block(report: str, lang: str = "en") -> None:
         lang:   ``"en"`` or ``"ar"`` — controls text direction.
     """
     if not report:
-        ui.label("Report not available.").style("color: #64748b; font-style: italic;")
+        ui.label("Report not available.").style("color: #5a6b73; font-style: italic;")
         return
 
     direction = "rtl" if lang == "ar" else "ltr"
@@ -68,16 +68,16 @@ def _render_report_block(report: str, lang: str = "en") -> None:
 
     with ui.row().classes("w-full items-center justify-end mb-2"):
         ui.button("Copy", icon="content_copy", on_click=_copy).props("outline dense size=sm").style(
-            "color: #06b6d4; border-color: #06b6d4;"
+            "color: #008c95; border-color: #008c95;"
         ).tooltip("Copy report")
 
     # Scrollable text block
     with ui.scroll_area().classes("w-full").style(
-        "width: 100%; min-width: 100%; height: 440px; border: 1px solid #1e3a5f; border-radius: 8px; "
-        "background: rgba(0,0,0,0.45); padding: 14px;"
+        "width: 100%; min-width: 100%; height: 440px; border: 1px solid #d5e3e6; border-radius: 8px; "
+        "background: #f4f8f8; padding: 14px;"
     ):
         ui.label(report).classes("w-full block").style(
-            f"color: #cbd5e1; font-family: {font}; font-size: 12px; "
+            f"color: #334155; font-family: {font}; font-size: 12px; "
             f"line-height: 1.7; white-space: pre-wrap; word-break: break-word; direction: {direction}; "
             f"{'text-align: right;' if lang == 'ar' else 'text-align: left;'}"
         )

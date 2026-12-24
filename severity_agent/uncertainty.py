@@ -1,13 +1,14 @@
-"""
-ICU Guard v5.0 — Uncertainty Quantification Engine
-==================================================
-Quantifies epistemic and aleatoric uncertainties via:
-1. Bootstrap Confidence Intervals (Empirical bootstrap sampling on prediction vector)
-2. Conformal Prediction Intervals (Finite-sample coverage guarantees)
-3. Feature Perturbation Disagreement (Input noise sensitivity testing)
-4. Out-of-Distribution (OOD) Scoring (Covariate shift from reference training distribution)
-5. Epistemic vs Aleatoric Uncertainty Decomposition
-6. Composite Calibration & Reliability Rating (RELIABLE, CAUTION, HIGH_UNCERTAINTY)
+"""How little the model scores should be trusted, stated plainly.
+
+The margins here are hand-set offsets. They were previously called conformal
+prediction intervals with a 90 percent coverage guarantee, but there is no
+calibration set, no nonconformity score and no measured coverage anywhere in
+this project, so that claim is gone and the offsets are labelled for what
+they are. The perturbation spread and the distance-from-cohort score are real
+computations, though neither has been validated against actual error.
+The probabilities themselves are Platt-calibrated in nested CV
+(model_artifacts_v2/REPORT.md); these margins are not, and they describe
+missingness and sensitivity rather than reliability.
 """
 
 from dataclasses import dataclass, field
@@ -26,10 +27,10 @@ class TargetUncertainty:
     """Uncertainty quantification for a single predictive target."""
     target_name: str
     point_estimate: float
-    ci_lower: float                 # e.g., 95% Bootstrap CI Lower
-    ci_upper: float                 # e.g., 95% Bootstrap CI Upper
-    conformal_lower: float          # Conformal prediction interval lower
-    conformal_upper: float          # Conformal prediction interval upper
+    ci_lower: float                 # perturbation spread, lower
+    ci_upper: float                 # perturbation spread, upper
+    approx_margin_lower: float          # hand-set offset, lower
+    approx_margin_upper: float          # hand-set offset, upper
     interval_width: float
 
 
@@ -42,7 +43,7 @@ class UncertaintyReport:
     aleatoric_score: float              # Inherent biological noise / stochastic fluctuation
     ensemble_disagreement: float        # Variance across perturbed models / inputs
     ood_score: float                    # Distance from training distribution
-    reliability_tier: str               # "RELIABLE", "CAUTION", "HIGH_UNCERTAINTY"
+    reliability_tier: str  # caution level from hand formulas; "RELIABLE" stays retired because the margins are not intervals
     clinical_advisory: str
 
     def to_dict(self) -> Dict[str, Any]:
@@ -56,8 +57,8 @@ class UncertaintyReport:
             "targets": {
                 name: {
                     "estimate": t.point_estimate,
-                    "ci_95": [t.ci_lower, t.ci_upper],
-                    "conformal_interval": [t.conformal_lower, t.conformal_upper],
+                    "perturbation_spread": [t.ci_lower, t.ci_upper],
+                    "approximate_margin": [t.approx_margin_lower, t.approx_margin_upper],
                     "width": t.interval_width
                 }
                 for name, t in self.targets.items()
@@ -67,7 +68,7 @@ class UncertaintyReport:
 
 
 class UncertaintyQuantifier:
-    """Performs rigorous uncertainty estimation on machine learning risk assessments."""
+    """Reports missingness, sensitivity and hand-set margins."""
 
     # Reference population means and standard deviations from eICU training cohort
     REFERENCE_DISTRIBUTIONS = {
@@ -81,11 +82,12 @@ class UncertaintyQuantifier:
         'platelets_min': {'mean': 185.0, 'std': 85.0},
     }
 
-    # Empirically calibrated non-conformity quantile offsets (90% coverage on validation set)
-    CONFORMAL_OFFSETS = {
+    # Hand-set offsets chosen by the team. NOT conformal: no calibration set,
+    # no nonconformity scores, no measured coverage. Display them only as
+    # approximate margins.
+    APPROXIMATE_MARGINS = {
         'mortality': 0.12,
         'deterioration': 0.15,
-        'severe': 0.14
     }
 
     def __init__(self, bootstrap_samples: int = 100):
@@ -112,8 +114,8 @@ class UncertaintyQuantifier:
             ci_low, ci_high, pert_std = self._estimate_bootstrap_ci(p_val, clean_tgt, vitals, models)
             disagreements.append(pert_std)
 
-            # Conformal prediction interval with distribution-free boundary guarantee
-            offset = self.CONFORMAL_OFFSETS.get(clean_tgt, 0.15)
+            # Hand-set approximate margin; no coverage property of any kind
+            offset = self.APPROXIMATE_MARGINS.get(clean_tgt, 0.15)
             conf_low = max(0.0, round(p_val - offset, 4))
             conf_high = min(1.0, round(p_val + offset, 4))
             interval_w = round(conf_high - conf_low, 4)
@@ -123,15 +125,16 @@ class UncertaintyQuantifier:
                 point_estimate=round(p_val, 4),
                 ci_lower=round(ci_low, 4),
                 ci_upper=round(ci_high, 4),
-                conformal_lower=conf_low,
-                conformal_upper=conf_high,
+                approx_margin_lower=conf_low,
+                approx_margin_upper=conf_high,
                 interval_width=interval_w
             )
 
         # 2. Out-of-Distribution (OOD) Distance Calculation
         ood_score = self._compute_ood_score(vitals)
 
-        # 3. Aleatoric vs Epistemic Uncertainty Decomposition
+        # 3. Heuristic uncertainty terms (hand formulas; the epistemic/aleatoric
+        # names are internal shorthand, not a measured decomposition)
         # Epistemic: data missingness burden + covariate shift (OOD)
         epistemic = min(1.0, (missingness_pct / 100.0) * 0.5 + ood_score * 0.5)
 
@@ -158,13 +161,13 @@ class UncertaintyQuantifier:
 
         if composite_score >= UNCERTAINTY_CONFIG['high_uncertainty_threshold'] or ood_score > 0.7:
             tier = "HIGH_UNCERTAINTY"
-            advisory = "Caution: Wide epistemic uncertainty detected due to missing clinical features or uncharacteristic physiology. Rely primarily on physical bedside assessment and serial blood gases."
+            advisory = "High uncertainty: much of the record is missing or unlike the demo cohort, so the model scores carry little information here."
         elif composite_score >= UNCERTAINTY_CONFIG['moderate_uncertainty_threshold'] or epistemic > 0.4:
             tier = "CAUTION"
-            advisory = "Acceptable confidence with moderate variance. Conformal intervals cover true risk with 90% finite-sample probability."
+            advisory = "Moderate uncertainty. Margins shown are hand-set offsets, not calibrated intervals, and they carry no coverage guarantee."
         else:
-            tier = "RELIABLE"
-            advisory = "High predictive reliability: In-distribution patient with complete core vital sign telemetry and narrow confidence intervals."
+            tier = "LOWER_UNCERTAINTY_HEURISTIC"
+            advisory = "Lower missingness and a record similar to the demo cohort. The probabilities are calibrated on the demo cohort, but these margins are still hand-set offsets, so this is not a reliability claim."
 
         return UncertaintyReport(
             targets=target_results,
@@ -184,13 +187,20 @@ class UncertaintyQuantifier:
         vitals: Dict[str, Any],
         models: Optional[Dict[str, Any]]
     ) -> Tuple[float, float, float]:
-        """Compute empirical bootstrap confidence interval using input perturbation if models available."""
+        """Spread of scores under 3% input perturbation, when a model is available.
+
+        This measures sensitivity to jitter, not sampling uncertainty, and
+        the analytic fallback is an assumption rather than an estimate.
+        """
         if models and target in models:
             m_info = models[target]
             feat_names = m_info.get('feature_names', [])
             clf = m_info.get('model')
             if clf is not None and len(feat_names) > 0:
-                base_vec = np.array([vitals.get(f, np.nan) for f in feat_names], dtype=np.float32)
+                def _cell(v):
+                    try: return float(v)
+                    except (TypeError, ValueError): return np.nan
+                base_vec = np.array([_cell(vitals.get(f, np.nan)) for f in feat_names], dtype=np.float32)
                 # Vectorized biological perturbation (+/- 3%) across N samples
                 n_samples = min(20, self.bootstrap_samples)
                 pert_matrix = np.tile(base_vec, (n_samples, 1))
@@ -215,7 +225,8 @@ class UncertaintyQuantifier:
         return max(0.0, p_val - margin), min(1.0, p_val + margin), margin / 2.0
 
     def _compute_ood_score(self, vitals: Dict[str, Any]) -> float:
-        """Compute normalized Mahalanobis / robust z-score distance from training cohort reference distributions."""
+        """Univariate z-scores against hand-written reference values. Not a Mahalanobis
+        distance (no covariance anywhere) and not a validated out-of-distribution score."""
         z_scores = []
         for feat, ref in self.REFERENCE_DISTRIBUTIONS.items():
             for key in [f"{feat}_mean", f"{feat}_min", f"{feat}_max", feat]:

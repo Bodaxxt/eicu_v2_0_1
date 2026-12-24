@@ -1,7 +1,12 @@
-"""
-ICU Guard v5.0 — Real-Time Live Physiological Analyzer
-Executes all 11 organ failure detectors and 16 critical syndrome evaluators
-on incoming telemetry frames in < 10ms, evaluating trajectory, tier, and live alerts.
+"""Rule flags over synthetic frames. The models do not run here.
+
+Earlier versions fed arbitration a hand-written formula labelled "mock
+probabilities" in the code and presented on screen as live AI analysis, and
+they derived trajectory from the tier alone, so an improving critical patient
+was described as rapidly deteriorating. Probabilities are now absent rather
+than invented, which means the tier is rules-only and the page says so, and
+trajectory is computed from the synthetic series itself or reported as
+insufficient history.
 """
 
 from dataclasses import dataclass, field
@@ -13,7 +18,7 @@ from severity_agent.detectors import (
     HemodynamicDetector,
     RenalDetector,
     NeurologicalDetector,
-    SepsisDetector,
+    SirsLactateScreen,
     HepaticDetector,
     CoagulationDetector,
     MetabolicDetector,
@@ -23,22 +28,22 @@ from severity_agent.detectors import (
     OrganAssessment,
 )
 from severity_agent.patterns import (
-    SepticShockPattern,
-    ARDSPattern,
-    AKIPattern,
-    MOFPattern,
-    NeuroRespiratoryPattern,
-    CardiogenicShockPattern,
-    HemorrhagicShockPattern,
-    DICPattern,
-    DeliriumPattern,
-    RefractoryShockPattern,
-    Type1RespiratoryFailurePattern,
-    Type2RespiratoryFailurePattern,
-    HepatorenalSyndromePattern,
-    PostoperativeDeteriorationPattern,
+    SirsPerfusionFlagPattern,
+    HypoxemiaFlagPattern,
+    RenalDysfunctionFlagPattern,
+    MultiSystemDysfunctionPattern,
+    ReducedConsciousnessRespiratoryPattern,
+    NarrowPulsePressureHypotensionPattern,
+    AnemiaHypotensionPattern,
+    ThrombocytopeniaCoagulopathyPattern,
+    ReducedConsciousnessPattern,
+    HypotensionWithVasopressorPattern,
+    HypoxemiaWithoutHypercapniaPattern,
+    HypercapniaAcidemiaPattern,
+    CombinedHepaticRenalPattern,
+    SurgicalAdmissionInstabilityPattern,
     SevereAcidemiaPattern,
-    HyperosmolarCrisisPattern,
+    HyperglycemiaAcidemiaPattern,
     PatternMatch,
 )
 from severity_agent.severity import SeverityEvaluator
@@ -92,7 +97,7 @@ class LiveAnalysisResult:
 
 
 class LiveAnalyzer:
-    """Evaluates telemetry frames in real-time with zero latency."""
+    """Runs rule flags over synthetic frames."""
 
     def __init__(self, history_len: int = 20):
         self.history_len = history_len
@@ -115,7 +120,7 @@ class LiveAnalyzer:
             HemodynamicDetector(),
             RenalDetector(),
             NeurologicalDetector(),
-            SepsisDetector(),
+            SirsLactateScreen(),
             HepaticDetector(),
             CoagulationDetector(),
             MetabolicDetector(),
@@ -124,22 +129,22 @@ class LiveAnalyzer:
             NutritionalDetector(),
         ]
         self.patterns = [
-            SepticShockPattern(),
-            ARDSPattern(),
-            AKIPattern(),
-            MOFPattern(),
-            NeuroRespiratoryPattern(),
-            CardiogenicShockPattern(),
-            HemorrhagicShockPattern(),
-            DICPattern(),
-            DeliriumPattern(),
-            RefractoryShockPattern(),
-            Type1RespiratoryFailurePattern(),
-            Type2RespiratoryFailurePattern(),
-            HepatorenalSyndromePattern(),
-            PostoperativeDeteriorationPattern(),
+            SirsPerfusionFlagPattern(),
+            HypoxemiaFlagPattern(),
+            RenalDysfunctionFlagPattern(),
+            MultiSystemDysfunctionPattern(),
+            ReducedConsciousnessRespiratoryPattern(),
+            NarrowPulsePressureHypotensionPattern(),
+            AnemiaHypotensionPattern(),
+            ThrombocytopeniaCoagulopathyPattern(),
+            ReducedConsciousnessPattern(),
+            HypotensionWithVasopressorPattern(),
+            HypoxemiaWithoutHypercapniaPattern(),
+            HypercapniaAcidemiaPattern(),
+            CombinedHepaticRenalPattern(),
+            SurgicalAdmissionInstabilityPattern(),
             SevereAcidemiaPattern(),
-            HyperosmolarCrisisPattern(),
+            HyperglycemiaAcidemiaPattern(),
         ]
         self.severity_evaluator = SeverityEvaluator()
 
@@ -156,40 +161,22 @@ class LiveAnalyzer:
             if key in v:
                 self.history[key].append(v[key])
 
-        # 1. Run 11 Evidence-Based Organ Detectors
+        # 1. Eleven rules over synthetic values
         organ_assessments: Dict[str, OrganAssessment] = {}
         for d in self.detectors:
             assessment = d.assess(features)
             organ_assessments[assessment.organ_name] = assessment
 
-        # 2. Run 16 Clinical Syndrome Patterns
+        # 2. Sixteen flag combinations
         matched_patterns: List[PatternMatch] = []
         for p in self.patterns:
             match = p.evaluate(organ_assessments, features)
             if match.detected:
                 matched_patterns.append(match)
 
-        # 3. Non-Downgrading Triage Tier Evaluation
-        # Mock probabilities based on vitals severity
-        hr = v.get("hr", 75.0)
-        mbp = v.get("map", 75.0)
-        sao2 = v.get("sao2", 98.0)
-        gcs = v.get("gcs", 15.0)
-
-        # Basic deterioration proxy probability for real-time arbitration
-        det_score = 0.1
-        if mbp < 65: det_score += 0.35
-        if sao2 < 90: det_score += 0.30
-        if hr > 115 or hr < 45: det_score += 0.20
-        if gcs < 13: det_score += 0.20
-        det_score = min(0.99, max(0.05, det_score))
-
-        probabilities = {
-            "p_deterioration": det_score,
-            "p_mortality": det_score * 0.45,
-            "p_severe": det_score * 0.65,
-        }
-
+        # Rules only. No model runs on synthetic frames, and a hand formula
+        # dressed as a probability would be worse than an honest absence.
+        probabilities = {}  # no model ran; absent, never zero risk
         severity = self.severity_evaluator.evaluate(
             probabilities=probabilities,
             organ_assessments=organ_assessments,
@@ -198,7 +185,7 @@ class LiveAnalyzer:
         )
 
         current_tier = severity.final_tier
-        tier_color = TIER_COLORS.get(current_tier, "#32CD32")
+        tier_color = TIER_COLORS.get(current_tier, "#178A50")
 
         # 4. Trajectory Assessment
         trajectory = self._determine_trajectory(current_tier, organ_assessments, matched_patterns)
@@ -233,15 +220,22 @@ class LiveAnalyzer:
         organs: Dict[str, OrganAssessment],
         patterns: List[PatternMatch],
     ) -> str:
-        """Determines patient trajectory: STABLE, SLOW, RAPID, IMPROVING."""
-        if tier == TIER_CRITICAL:
-            return "RAPID_DETERIORATION"
-        elif tier == TIER_HIGH:
-            return "SLOW_DETERIORATION"
-        elif tier == TIER_MODERATE:
-            return "SLOW_DETERIORATION"
-        else:
-            return "STABLE"
+        """Direction of the synthetic series, measured rather than assumed."""
+        def delta(key):
+            series = list(self.history[key])
+            return (series[-1] - series[0]) if len(series) >= 4 else None
+        moves = []
+        for key, worsening_sign, threshold in (("map", -1, 4.0), ("sao2", -1, 2.0), ("hr", 1, 8.0)):
+            d = delta(key)
+            if d is None:
+                continue
+            moves.append(1 if d * worsening_sign > threshold else
+                         -1 if d * worsening_sign < -threshold else 0)
+        if not moves:
+            return "INSUFFICIENT_HISTORY"
+        score = sum(moves)
+        return ("WORSENING_IN_SIMULATION" if score >= 2 else
+                "IMPROVING_IN_SIMULATION" if score <= -2 else "LITTLE_CHANGE")
 
     def _generate_alerts(
         self,
@@ -265,32 +259,32 @@ class LiveAnalyzer:
         # 1. Heart Rate Alarms
         if hr > 130.0:
             alerts.append(self._make_alert(
-                f"hr_extreme_{frame.tick}", ts, "CRITICAL", TIER_COLORS[TIER_CRITICAL],
-                "Extreme Tachycardia", f"Heart Rate critical at {hr:.0f} bpm (Tachyarrhythmia risk)", "warning"
+                "hr_extreme", ts, "CRITICAL", TIER_COLORS[TIER_CRITICAL],
+                "Extreme Tachycardia", f"Heart rate {hr:.0f} bpm in synthetic data", "warning"
             ))
         elif hr > 110.0:
             alerts.append(self._make_alert(
-                f"hr_tachy_{frame.tick}", ts, "WARNING", TIER_COLORS[TIER_HIGH],
-                "Tachycardia Onset", f"Heart Rate elevated at {hr:.0f} bpm", "show_chart"
+                "hr_tachy", ts, "WARNING", TIER_COLORS[TIER_HIGH],
+                "High simulated heart rate", f"Heart Rate elevated at {hr:.0f} bpm", "show_chart"
             ))
 
         # 2. Blood Pressure / Shock
         if mbp < 60.0:
             alerts.append(self._make_alert(
-                f"map_shock_{frame.tick}", ts, "CRITICAL", TIER_COLORS[TIER_CRITICAL],
-                "Severe Hypotensive Shock", f"MAP dropped to {mbp:.0f} mmHg — Tissue hypoperfusion!", "local_hospital"
+                "map_shock", ts, "CRITICAL", TIER_COLORS[TIER_CRITICAL],
+                "Low simulated MAP", f"MAP {mbp:.0f} mmHg in synthetic data", "local_hospital"
             ))
         elif mbp < 65.0:
             alerts.append(self._make_alert(
-                f"map_low_{frame.tick}", ts, "WARNING", TIER_COLORS[TIER_HIGH],
-                "MAP Below Target", f"MAP {mbp:.0f} mmHg (< 65 mmHg SSC threshold)", "warning_amber"
+                "map_low", ts, "WARNING", TIER_COLORS[TIER_HIGH],
+                "MAP Below Target", f"MAP {mbp:.0f} mmHg, below 65", "warning_amber"
             ))
 
         # 3. Hypoxemia / Respiratory
         if sao2 < 85.0:
             alerts.append(self._make_alert(
                 f"sao2_crit_{frame.tick}", ts, "CRITICAL", TIER_COLORS[TIER_CRITICAL],
-                "Refractory Hypoxemia", f"SaO2 critical at {sao2:.0f}% — Prepare emergency airway!", "air"
+                "Low simulated SaO2", f"SaO2 {sao2:.0f}% in synthetic data; FiO2 unknown", "air"
             ))
         elif sao2 < 90.0:
             alerts.append(self._make_alert(
@@ -300,8 +294,8 @@ class LiveAnalyzer:
 
         # 4. Syndrome Pattern Alarms
         for p in patterns:
-            p_key = f"pat_{p.pattern_name}_{frame.tick}"
-            if p_key not in self._last_alert_keys and len(alerts) < 3:
+            p_key = f"pattern:{p.pattern_name}"
+            if True:  # deduplication and cooldown live in AlertSystem
                 rec_text = getattr(p, "clinical_recommendation", "") or (
                     p.diagnostic_criteria_met[0] if getattr(p, "diagnostic_criteria_met", None) else "Syndrome criteria met"
                 )
@@ -309,7 +303,7 @@ class LiveAnalyzer:
                     p_key, ts, "CRITICAL" if p.confidence == "HIGH" else "WARNING",
                     TIER_COLORS[TIER_CRITICAL] if p.confidence == "HIGH" else TIER_COLORS[TIER_HIGH],
                     f"Pattern: {p.pattern_name}",
-                    f"Syndrome match confirmed ({p.confidence} confidence): {rec_text[:60]}...",
+                    f"Rule combination fired (strength {p.confidence.lower()}). Flag for review; not a diagnosis.",
                     "emergency"
                 ))
                 self._last_alert_keys.add(p_key)
@@ -319,7 +313,7 @@ class LiveAnalyzer:
     def _make_alert(self, key: str, ts: str, severity: str, color: str, title: str, msg: str, icon: str) -> LiveAlert:
         self._alert_counter += 1
         return LiveAlert(
-            id=f"alert_{self._alert_counter}_{key}",
+            id=key,  # stable across ticks, by design
             timestamp=ts,
             severity=severity,
             color=color,

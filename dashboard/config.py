@@ -22,21 +22,22 @@ class DashboardConfig:
     """Central configuration for NiceGUI dashboard."""
     # App Identity
     APP_NAME: str = "ICU Guard v5.0"
-    APP_TITLE: str = "ICU Guard v5.0 — Clinical Decision Support Platform"
+    APP_TITLE: str = "ICU Guard — research prototype (not for clinical use)"
     APP_VERSION: str = "5.0.0"
-    SUBTITLE: str = "Real-Time Multi-Target Acuity Assessment & Clinical Advisory"
+    SUBTITLE: str = "Model scores and rule flags on eICU-CRD Demo data"
 
     # Server Networking
     HOST: str = os.getenv("ICU_GUARD_HOST", "127.0.0.1")
-    PORT: int = int(os.getenv("ICU_GUARD_PORT", "8080"))
+    PORT: int = int(os.getenv("PORT", os.getenv("ICU_GUARD_PORT", "8080")))
     RELOAD: bool = False
-    DARK_MODE: bool = True
+    DARK_MODE: bool = False
 
     # Cohort & Model Paths
     CACHE_DIR: Path = CACHE_DIR
     ASSETS_DIR: Path = ASSETS_DIR
     COHORT_CSV: Path = BASE_DIR / "multilabel_cohort.csv"
-    BUNDLE_PKL: Path = BASE_DIR / "model_artifacts" / "icu_guard_v4_2_agent_bundle.pkl"
+    ARTIFACTS_DIR: Path = BASE_DIR / "model_artifacts_v2"
+    BUNDLE_PKL: Path = BASE_DIR / "model_artifacts_v2"  # old name, v2 directory
     CACHE_FILE: Path = CACHE_DIR / "cohort_with_tiers_cache.parquet"
     CACHE_PICKLE: Path = CACHE_DIR / "cohort_with_tiers_cache.pkl"
 

@@ -59,14 +59,14 @@ class ChatWindow:
     def render(self) -> None:
         """Render the full chat panel into the current NiceGUI container."""
         with ui.card().classes("w-full").style(
-            "background: #1e293b; border: 1px solid #334155; "
+            "background: #ffffff; border: 1px solid #d5e3e6; "
             "border-radius: 12px; padding: 20px;"
         ):
             # Header
             with ui.row().classes("items-center gap-3 mb-3"):
-                ui.icon("smart_toy", size="24px").style("color: #818cf8;")
-                ui.label("AI Clinical Copilot").style(
-                    "color: #f1f5f9; font-size: 16px; font-weight: 700;"
+                ui.icon("smart_toy", size="24px").style("color: #008c95;")
+                ui.label("Explain this output (optional language model)").style(
+                    "color: #0b2530; font-size: 16px; font-weight: 700;"
                 )
                 ui.space()
                 _color = "#22c55e" if self._is_online else "#64748b"
@@ -76,17 +76,17 @@ class ChatWindow:
                 )
                 ui.button(icon="refresh", on_click=self._reset_session).props(
                     "flat dense round"
-                ).style("color: #64748b;").tooltip("Clear session")
+                ).style("color: #5a6b73;").tooltip("Clear session")
 
             # Conversation area
             self._msg_area = ui.scroll_area().style(
-                "height: 340px; border: 1px solid #1e3a5f; border-radius: 8px; "
-                "background: #0b1120; padding: 8px;"
+                "height: 340px; border: 1px solid #d5e3e6; border-radius: 8px; "
+                "background: #f4f8f8; padding: 8px;"
             )
 
             # Typing indicator (hidden by default)
             self._typing_label = ui.label("Copilot is thinking…").style(
-                "color: #818cf8; font-size: 12px; font-style: italic; "
+                "color: #008c95; font-size: 12px; font-style: italic; "
                 "margin: 4px 0; display: none;"
             )
 
@@ -94,30 +94,30 @@ class ChatWindow:
             with ui.row().classes("flex-wrap gap-2 my-2"):
                 for q in [
                     "Why this tier?",
-                    "Fluid recommendation?",
-                    "Vasopressor strategy?",
-                    "Renal care bundle?",
+                    "What data is missing?",
+                    "Why is this not a diagnosis?",
+                    "What do the model scores mean?",
                 ]:
                     ui.button(q, on_click=lambda _, qq=q: self._send(qq)).props(
                         "outline dense"
                     ).style(
-                        "font-size: 11px; color: #818cf8; border-color: #818cf844; "
+                        "font-size: 11px; color: #008c95; border-color: #008c9544; "
                         "padding: 2px 10px; border-radius: 20px;"
                     )
 
             # Input row
             with ui.row().classes("items-center gap-2 mt-1"):
-                self._input = ui.input(placeholder="Ask the Copilot…").classes(
+                self._input = ui.input(placeholder="Ask about flags and limits — no treatment, no identifying details").classes(
                     "flex-1"
                 ).style(
-                    "background: #0f172a; border: 1px solid #334155; border-radius: 8px; "
-                    "color: #e2e8f0; padding: 8px 12px; font-size: 13px;"
+                    "background: #f4f8f8; border: 1px solid #d5e3e6; border-radius: 8px; "
+                    "color: #0b2530; padding: 8px 12px; font-size: 13px;"
                 ).props("outlined dense")
                 self._input.on("keydown.enter", lambda _: self._trigger_send())
 
                 self._send_btn = ui.button(
                     icon="send", on_click=self._trigger_send
-                ).style("background: #6366f1; color: white; border-radius: 8px;")
+                ).style("background: #008c95; color: white; border-radius: 8px;")
 
     # ── Messaging ──────────────────────────────────────────────────────────────
     def _trigger_send(self) -> None:
@@ -158,11 +158,11 @@ class ChatWindow:
             return
 
         is_user = role == "user"
-        bg = "#1e3a5f" if is_user else "#1e293b"
-        border = "#3b82f6" if is_user else "#6366f1"
+        bg = "#e6f4f5" if is_user else "#ffffff"
+        border = "#008c95" if is_user else "#9db2b8"
         align = "flex-end" if is_user else "flex-start"
         name = "You" if is_user else "Copilot"
-        name_color = "#60a5fa" if is_user else "#a78bfa"
+        name_color = "#008c95" if is_user else "#5a6b73"
 
         self._messages.append({"role": role, "content": text})
 
@@ -179,7 +179,7 @@ class ChatWindow:
                     "border-radius: 10px; padding: 10px 14px; max-width: 85%;"
                 ):
                     ui.label(text).style(
-                        "color: #e2e8f0; font-size: 12px; line-height: 1.6; "
+                        "color: #0b2530; font-size: 12px; line-height: 1.6; "
                         "white-space: pre-wrap;"
                     )
 
@@ -191,7 +191,7 @@ class ChatWindow:
         if self._typing_label:
             self._typing_label.style(
                 f"display: {'block' if loading else 'none'};"
-                " color: #818cf8; font-size: 12px; font-style: italic; margin: 4px 0;"
+                " color: #008c95; font-size: 12px; font-style: italic; margin: 4px 0;"
             )
         if self._send_btn:
             self._send_btn.props("loading" if loading else "")

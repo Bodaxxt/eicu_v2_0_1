@@ -1,5 +1,5 @@
 """
-live_timeline.py — Continuous Multi-Event Bedside Clinical Timeline
+live_timeline.py — In-memory event list
 ===================================================================
 Coordinates and logs live chronological events (telemetry arrivals,
 periodic continuous predictions, tier change alerts, pattern discoveries).
@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 @dataclass
 class TimelineEvent:
-    """A discrete chronological bedside event."""
+    """One event in the in-memory list."""
     id: int
     event_type: str        # 'PREDICTION', 'TIER_CHANGE', 'PATTERN', 'TELEMETRY', 'ALERT'
     sim_time_minutes: float
@@ -32,7 +32,7 @@ class TimelineEvent:
 
 class LiveTimeline:
     """
-    Thread-safe longitudinal event store for a patient's bedside timeline.
+    Thread-safe longitudinal event store for the synthetic run.
     """
 
     def __init__(self, max_events: int = 1000):

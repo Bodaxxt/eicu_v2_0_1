@@ -4,7 +4,7 @@ trajectory.py — Clinical Trajectory & Deterioration Velocity Analyzer
 Analyzes historical longitudinal risk probability windows to compute:
 1. Trajectory classification: STABLE, SLOW_DETERIORATION, RAPID_DETERIORATION, IMPROVING
 2. Rate of change (velocity) per hour for Mortality, Deterioration, and Severe Acuity
-3. Estimated time-to-critical countdown (minutes until reaching 85% deterioration risk)
+3. No time-to-critical countdown: extrapolating a calibrated probability to an arbitrary line is not a forecast
 4. Model trajectory confidence estimation
 """
 
@@ -38,7 +38,6 @@ class TrajectoryAnalyzer:
     over a rolling window of recent PredictionRecords.
     """
 
-    CRITICAL_THRESHOLD: float = 0.85
     RAPID_DETERIORATION_SLOPE: float = 0.08    # +8% / hour or more
     SLOW_DETERIORATION_SLOPE: float = 0.02     # +2% to +8% / hour
     IMPROVING_SLOPE: float = -0.02             # -2% / hour or less
@@ -73,41 +72,42 @@ class TrajectoryAnalyzer:
 
         # Extract time in hours and probabilities
         t_hours = [(r.sim_time_minutes - window[0].sim_time_minutes) / 60.0 for r in window]
-        det_risks = [r.deterioration_risk for r in window]
+        # Deterioration stops existing once organ support starts, so the
+        # trajectory is read from mortality, which always exists here.
+        # The deterioration slope uses only the steps where it applied.
         mort_risks = [r.mortality_risk for r in window]
-        sev_risks = [r.severe_risk for r in window]
-
-        # Linear regression for slopes
-        det_slope, det_r2 = cls._linear_regression(t_hours, det_risks)
+        det_pts = [(h, r.deterioration_risk) for h, r in zip(t_hours, window)
+                   if r.deterioration_risk is not None]
+        det_risks = [v for _, v in det_pts]
+        det_slope, det_r2 = (cls._linear_regression([h for h, _ in det_pts], det_risks)
+                             if len(det_pts) >= 2 else (0.0, 0.5))
         mort_slope, _ = cls._linear_regression(t_hours, mort_risks)
-        sev_slope, _ = cls._linear_regression(t_hours, sev_risks)
+        sev_slope = 0.0  # retired target
+        # Classification slope: deterioration while it applies, else mortality
+        class_slope = det_slope if len(det_pts) >= 2 else mort_slope
 
         # Acceleration (comparing first half vs second half slope if >= 4 points)
         accel = 0.0
-        if len(window) >= 4:
-            mid = len(window) // 2
-            slope1, _ = cls._linear_regression(t_hours[:mid], det_risks[:mid])
-            slope2, _ = cls._linear_regression(t_hours[mid:], det_risks[mid:])
+        if len(det_pts) >= 4:
+            mid = len(det_pts) // 2
+            slope1, _ = cls._linear_regression([h for h,_ in det_pts[:mid]], det_risks[:mid])
+            slope2, _ = cls._linear_regression([h for h,_ in det_pts[mid:]], det_risks[mid:])
             accel = slope2 - slope1
 
         # Determine trajectory category
-        if det_slope >= cls.RAPID_DETERIORATION_SLOPE or (det_slope >= cls.SLOW_DETERIORATION_SLOPE and accel > 0.05):
+        if class_slope >= cls.RAPID_DETERIORATION_SLOPE or (class_slope >= cls.SLOW_DETERIORATION_SLOPE and accel > 0.05):
             traj_type = "RAPID_DETERIORATION"
-        elif det_slope >= cls.SLOW_DETERIORATION_SLOPE:
+        elif class_slope >= cls.SLOW_DETERIORATION_SLOPE:
             traj_type = "SLOW_DETERIORATION"
-        elif det_slope <= cls.IMPROVING_SLOPE:
+        elif class_slope <= cls.IMPROVING_SLOPE:
             traj_type = "IMPROVING"
         else:
             traj_type = "STABLE"
 
-        # Time to critical estimation
-        current_det = det_risks[-1]
+        # No countdown. A straight line through re-scored synthetic inputs
+        # crossing an arbitrary threshold is arithmetic, not a forecast,
+        # and calibrated probabilities were never going to reach 85% here.
         time_to_crit: Optional[float] = None
-        if det_slope > 0.001 and current_det < cls.CRITICAL_THRESHOLD:
-            hours_left = (cls.CRITICAL_THRESHOLD - current_det) / det_slope
-            mins_left = hours_left * 60.0
-            if 0 < mins_left <= 720:  # within 12 hours
-                time_to_crit = round(mins_left, 1)
 
         # Confidence computation based on R^2 and sample size
         n_pts = len(window)
@@ -115,21 +115,21 @@ class TrajectoryAnalyzer:
         confidence = round(max(0.40, min(0.99, (det_r2 * 0.6) + (pts_factor * 0.4))), 2)
 
         # Human-readable summary
-        pct_slope = det_slope * 100.0
+        pct_slope = class_slope * 100.0
         if traj_type == "RAPID_DETERIORATION":
             summary = (
-                f"Rapid Deterioration (+{pct_slope:.1f}%/hr). "
-                + (f"Projected Critical in ~{int(time_to_crit)} mins." if time_to_crit else "High vigilance required.")
+                f"Rapid rise in the re-scored probability (synthetic inputs) (+{pct_slope:.1f}%/hr). "
+                + (f"Projected Critical in ~{int(time_to_crit)} mins." if time_to_crit else "Synthetic scenario, not a patient forecast.")
             )
         elif traj_type == "SLOW_DETERIORATION":
             summary = (
-                f"Gradual Deterioration (+{pct_slope:.1f}%/hr). "
-                + (f"Estimated Critical in ~{int(time_to_crit)} mins." if time_to_crit else "Close monitoring indicated.")
+                f"Gradual rise in the re-scored probability (synthetic inputs) (+{pct_slope:.1f}%/hr). "
+                + (f"Estimated Critical in ~{int(time_to_crit)} mins." if time_to_crit else "Synthetic scenario, not a patient forecast.")
             )
         elif traj_type == "IMPROVING":
-            summary = f"Favorable Trajectory ({pct_slope:.1f}%/hr). Patient stabilizing under current therapy."
+            summary = f"Falling re-scored probability ({pct_slope:.1f}%/hr on synthetic inputs)."
         else:
-            summary = "Stable physiological trajectory. Risk metrics remain bounded within nominal ranges."
+            summary = "Little movement in the re-scored probabilities on these synthetic inputs."
 
         return TrajectoryResult(
             trajectory_type=traj_type,

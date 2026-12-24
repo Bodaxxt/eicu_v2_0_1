@@ -1,0 +1,1139 @@
+{
+  "generated_by": "training/train.py",
+  "data": {
+    "file": "multilabel_cohort.csv",
+    "sha256": "2cb30416b89a0e2b725b40b844ee0a1020a5f79325e6c94bc56b9af007ff168c",
+    "rows_in_csv": 1706,
+    "columns": 152,
+    "excluded_not_in_icu_or_not_alive_at_t360": 2,
+    "excluded_detail": "1 patient discharged alive at exactly 360 min; 1 patient whose hospital discharge (death) is recorded at 328 min, i.e. before the prediction time, although the unit discharge says 406.  Both are unscoreable at t=360.",
+    "deterioration": {
+      "events_in_csv": 428,
+      "already_at_or_before_t360": 345,
+      "eligible_at_t360": 1360,
+      "on_vasopressor_or_ventilation_in_first_6h": 338,
+      "prevalent_but_flags_say_no": 7,
+      "windows_after_t360": {
+        "6h": {
+          "events": 31,
+          "left_icu_without_event_before_window_end": 76,
+          "of_those_died_in_hospital": 8,
+          "still_in_icu_event_free_at_window_end": 1253
+        },
+        "12h": {
+          "events": 46,
+          "left_icu_without_event_before_window_end": 233,
+          "of_those_died_in_hospital": 13,
+          "still_in_icu_event_free_at_window_end": 1081
+        },
+        "24h": {
+          "events": 61,
+          "left_icu_without_event_before_window_end": 568,
+          "of_those_died_in_hospital": 20,
+          "still_in_icu_event_free_at_window_end": 731
+        },
+        "48h": {
+          "events": 69,
+          "left_icu_without_event_before_window_end": 934,
+          "of_those_died_in_hospital": 31,
+          "still_in_icu_event_free_at_window_end": 357
+        },
+        "72h": {
+          "events": 77,
+          "left_icu_without_event_before_window_end": 1085,
+          "of_those_died_in_hospital": 40,
+          "still_in_icu_event_free_at_window_end": 198
+        },
+        "rest_of_icu_stay": {
+          "events": 83
+        }
+      },
+      "chosen": "24h: 61 events.  12h holds 46, too few to calibrate and threshold honestly; 48h adds only 8 events while most of the 1,360 eligible patients have left the unit, so the label becomes mostly length of stay."
+    },
+    "severe_not_trained": {
+      "stored_y_severe_positive": 1339,
+      "notebook_redefinition_apache50_or_lactate4": 702,
+      "apache_ge_50": 692,
+      "lactate_max_gt_4_in_first_6h": 41,
+      "decision": "dropped as a prediction target; show APACHE itself if a severity number is needed, labelled as a 24-hour score."
+    },
+    "missingness_percent": {
+      "temperature_mean": 93.2,
+      "lactate_mean": 85.2,
+      "ph_mean": 79.4,
+      "pao2_mean": 79.3,
+      "inr_mean": 86.4,
+      "ptt_mean": 89.1,
+      "creatinine_mean": 62.7,
+      "wbc_mean": 69.3,
+      "platelets_mean": 70.2,
+      "gcs_mean": 48.8,
+      "apachescore": 16.8,
+      "predictedicumortality": 18.8
+    },
+    "apache_missing": {
+      "apachescore": 287,
+      "predictedicumortality": 321
+    },
+    "news2_sofa_not_computed": "NEWS2 needs temperature (93.2% missing), consciousness (only GCS, 48.8% missing, and sedated ventilated patients score low for the wrong reason) and supplemental-oxygen status (absent); it would also be a score of 6-hour means, not of a set of observations.  SOFA needs FiO2 and bilirubin, neither in the cohort, plus platelets (70.2% missing).  A score built by imputing most of its components is not NEWS2 or SOFA, so neither is reported.  The baselines are APACHE IV, its predicted mortality, and regularised logistic regression."
+  },
+  "prediction_time_minutes": 360,
+  "design": {
+    "evaluation": "nested stratified 5-fold CV; inner 5-fold out-of-fold scores fit the Platt calibrator and the threshold",
+    "threshold_rule": "highest threshold reaching 80% sensitivity on inner out-of-fold scores, fixed in advance",
+    "hyperparameters": "fixed in advance, no tuning loop (145/61 events)",
+    "xgboost": {
+      "objective": "binary:logistic",
+      "base_score": null,
+      "booster": null,
+      "callbacks": null,
+      "colsample_bylevel": null,
+      "colsample_bynode": null,
+      "colsample_bytree": 0.6,
+      "device": null,
+      "early_stopping_rounds": null,
+      "enable_categorical": true,
+      "eval_metric": "logloss",
+      "feature_types": null,
+      "feature_weights": null,
+      "gamma": 0.0,
+      "grow_policy": null,
+      "importance_type": null,
+      "interaction_constraints": null,
+      "learning_rate": 0.03,
+      "max_bin": null,
+      "max_cat_threshold": null,
+      "max_cat_to_onehot": null,
+      "max_delta_step": null,
+      "max_depth": 2,
+      "max_leaves": null,
+      "min_child_weight": 2,
+      "missing": NaN,
+      "monotone_constraints": null,
+      "multi_strategy": null,
+      "n_estimators": 250,
+      "n_jobs": 1,
+      "num_parallel_tree": null,
+      "random_state": 20261218,
+      "reg_alpha": 0.0,
+      "reg_lambda": 5.0,
+      "sampling_method": null,
+      "scale_pos_weight": 1.0,
+      "subsample": 0.8,
+      "tree_method": "hist",
+      "validate_parameters": null,
+      "verbosity": null
+    },
+    "logistic": "median impute + missing indicators -> scale -> L2 C=0.05",
+    "bootstrap": "2000 patient-level resamples of out-of-fold predictions; excludes refitting variance, so intervals are slightly optimistic",
+    "seed": 20261218,
+    "not_possible": "temporal or hospital-level validation (no hospital id, no calendar time); external validation"
+  },
+  "excluded_columns": {
+    "patientunitstayid": "identifier",
+    "uniquepid": "identifier",
+    "age": "exact duplicate of age_clean",
+    "unitadmitsource": "raw string; the admissiontype_* one-hots carry it",
+    "y_mortality": "target (mortality)",
+    "y_deterioration": "old prevalent-event target; rebuilt from det_event_offset",
+    "y_severe": "circular severity label; not trained",
+    "y_any": "composite of the targets",
+    "hospitaldischargestatus": "the mortality outcome itself (Alive/Expired)",
+    "unitdischargeoffset": "future: when the patient leaves the ICU",
+    "hospitaldischargeoffset": "future: when the patient leaves hospital / dies",
+    "leadtime_mortality": "future: time from t to death",
+    "det_event_offset": "defines the deterioration target",
+    "leadtime_deterioration": "future: time from t to the event (negative for 345 patients)",
+    "lac_crit_offset": "future/pre-window critical-lactate timing, spans the whole stay",
+    "severe_event_offset": "timing of the circular severe label, spans the whole stay",
+    "leadtime_severe": "future: derived from severe_event_offset",
+    "apachescore": "APACHE IV, first 24 h -> baseline, not a feature",
+    "acutephysiologyscore": "APACHE physiology component, first 24 h",
+    "predictedicumortality": "APACHE IV's own mortality prediction -> baseline",
+    "predictediculos": "APACHE IV predicted length of stay, first 24 h",
+    "has_diabetes": "comorbidity of unverifiable timing (no extraction code)",
+    "has_ckd": "comorbidity of unverifiable timing (no extraction code)",
+    "has_chf": "comorbidity of unverifiable timing (no extraction code)",
+    "has_copd": "comorbidity of unverifiable timing (no extraction code)",
+    "has_hypertension": "comorbidity of unverifiable timing (no extraction code)"
+  },
+  "old_artifacts_for_comparison": {
+    "mortality": {
+      "auroc": 0.834637,
+      "auprc": 0.420804,
+      "brier": 0.074034,
+      "note": "APACHE IV + predictedicumortality were features; scale_pos_weight=10.66, no calibrator; train AUROC 0.9999"
+    },
+    "deterioration": {
+      "auroc": 0.864663,
+      "auprc": 0.68215,
+      "brier": 0.121638,
+      "note": "345/428 events already present at t=360; largely detecting current ventilation/vasopressors"
+    },
+    "severe": {
+      "auroc": 0.75913,
+      "auprc": 0.900184,
+      "brier": 0.182724,
+      "note": "circular label, 78.5% positive; AUPRC 0.90 is mostly prevalence"
+    }
+  },
+  "environment": {
+    "python": "3.12.3",
+    "scikit_learn": "1.10.0",
+    "xgboost": "3.4.1",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2"
+  },
+  "limits": [
+    "eICU-CRD Demo sample, US ICUs 2014-2015; not validated anywhere else, and not a clinical device.",
+    "The cohort extraction script is lost.  That the aggregates really cover only the first 6 hours cannot be proved from this repository; the missingness pattern is consistent with it, which is weaker evidence.",
+    "Labs are mostly absent (lactate 85%, blood gases ~79%, creatinine 63%), so the models learn largely from vitals, GCS, organ support, and which tests were ordered.  Ordering patterns are local practice, not biology.",
+    "Deterioration is a treatment decision (starting a drug or a ventilator), shaped by staffing and local thresholds, and the two components are pooled only because 61 events cannot support splitting them.",
+    "Random folds flatter performance compared with a new hospital or a later year.  Expect worse numbers prospectively.",
+    "Comorbidities were excluded for unverifiable timing; a rebuilt extraction that timestamps them would probably help mortality a little."
+  ],
+  "targets": {
+    "mortality": {
+      "target": "mortality",
+      "definition": "in-hospital death (hospitaldischargestatus == Expired), predicted at t=360 min from first-6-hour aggregates, patients still in the ICU and alive at t",
+      "prediction_time_minutes": 360,
+      "features": [
+        "gender",
+        "unitvisitnumber",
+        "admissionweight",
+        "admissionheight",
+        "age_clean",
+        "total_vitals_count",
+        "heartrate_mean",
+        "heartrate_min",
+        "heartrate_max",
+        "heartrate_std",
+        "respiration_mean",
+        "respiration_min",
+        "respiration_max",
+        "respiration_std",
+        "sao2_mean",
+        "sao2_min",
+        "sao2_max",
+        "sao2_std",
+        "temperature_mean",
+        "temperature_min",
+        "temperature_max",
+        "temperature_std",
+        "sbp_mean",
+        "sbp_min",
+        "sbp_max",
+        "sbp_std",
+        "dbp_mean",
+        "dbp_min",
+        "dbp_max",
+        "dbp_std",
+        "meanbp_mean",
+        "meanbp_min",
+        "meanbp_max",
+        "meanbp_std",
+        "total_labs_count",
+        "lactate_mean",
+        "lactate_min",
+        "lactate_max",
+        "lactate_missing",
+        "creatinine_mean",
+        "creatinine_min",
+        "creatinine_max",
+        "creatinine_missing",
+        "wbc_mean",
+        "wbc_min",
+        "wbc_max",
+        "wbc_missing",
+        "platelets_mean",
+        "platelets_min",
+        "platelets_max",
+        "platelets_missing",
+        "glucose_mean",
+        "glucose_min",
+        "glucose_max",
+        "glucose_missing",
+        "hemoglobin_mean",
+        "hemoglobin_min",
+        "hemoglobin_max",
+        "hemoglobin_missing",
+        "sodium_mean",
+        "sodium_min",
+        "sodium_max",
+        "sodium_missing",
+        "potassium_mean",
+        "potassium_min",
+        "potassium_max",
+        "potassium_missing",
+        "bun_mean",
+        "bun_min",
+        "bun_max",
+        "bun_missing",
+        "ph_mean",
+        "ph_min",
+        "ph_max",
+        "ph_missing",
+        "pao2_mean",
+        "pao2_min",
+        "pao2_max",
+        "pao2_missing",
+        "paco2_mean",
+        "paco2_min",
+        "paco2_max",
+        "paco2_missing",
+        "inr_mean",
+        "inr_min",
+        "inr_max",
+        "inr_missing",
+        "ptt_mean",
+        "ptt_min",
+        "ptt_max",
+        "ptt_missing",
+        "total_urine_6h",
+        "urine_missing",
+        "urine_rate_ml_kg_h",
+        "bmi",
+        "gcs_min",
+        "gcs_mean",
+        "gcs_missing",
+        "shock_index",
+        "bun_creatinine_ratio",
+        "map_sbp_ratio",
+        "pulse_pressure",
+        "o2_reserve",
+        "vasopressor_6h",
+        "ventilation_6h",
+        "unittype_CCU-CTICU",
+        "unittype_CSICU",
+        "unittype_CTICU",
+        "unittype_Cardiac ICU",
+        "unittype_MICU",
+        "unittype_Med-Surg ICU",
+        "unittype_Neuro ICU",
+        "unittype_SICU",
+        "admissiontype_",
+        "admissiontype_Acute Care/Floor",
+        "admissiontype_Chest Pain Center",
+        "admissiontype_Direct Admit",
+        "admissiontype_Emergency Department",
+        "admissiontype_Floor",
+        "admissiontype_ICU",
+        "admissiontype_Operating Room",
+        "admissiontype_Other Hospital",
+        "admissiontype_Other ICU",
+        "admissiontype_PACU",
+        "admissiontype_Recovery Room",
+        "admissiontype_Step-Down Unit (SDU)"
+      ],
+      "n_features": 126,
+      "models": {
+        "xgboost": {
+          "pipeline": "mortality_pipeline.pkl",
+          "platt_coef": 1.0990345153608103,
+          "platt_intercept": 0.3045931221772378,
+          "threshold": 0.06988033436676826,
+          "top_features_gain_share": {
+            "gcs_min": 0.03283257409930229,
+            "sbp_min": 0.030096156522631645,
+            "dbp_min": 0.030083052814006805,
+            "respiration_mean": 0.028447648510336876,
+            "paco2_min": 0.02549971081316471,
+            "shock_index": 0.022957075387239456,
+            "gcs_mean": 0.021629033610224724,
+            "pao2_max": 0.02149396389722824,
+            "age_clean": 0.020369676873087883,
+            "paco2_max": 0.019541580229997635,
+            "platelets_mean": 0.019507944583892822,
+            "sao2_std": 0.018822090700268745,
+            "sao2_min": 0.018366610631346703,
+            "creatinine_max": 0.01825673133134842,
+            "sbp_mean": 0.01707335002720356,
+            "total_vitals_count": 0.01683439128100872,
+            "paco2_mean": 0.015782464295625687,
+            "sao2_max": 0.015372077003121376,
+            "heartrate_mean": 0.015343480743467808,
+            "respiration_min": 0.01494436152279377
+          }
+        },
+        "logistic": {
+          "pipeline": "mortality_logistic_pipeline.pkl",
+          "platt_coef": 0.6471372147629096,
+          "platt_intercept": -0.6826115918340355,
+          "threshold": 0.06575007356494868
+        }
+      },
+      "primary_model": "xgboost",
+      "threshold_rule": "highest threshold reaching 80% sensitivity on inner out-of-fold scores, fixed in advance",
+      "training_n": 1704,
+      "training_events": 145,
+      "prevalence": 0.08509389671361503,
+      "eligibility": "still in ICU and alive at t=360",
+      "input": "first-6-hour aggregates with these exact column names; missing values as NaN, never invented defaults",
+      "output": "calibrated probability in [0,1] via training/predict.py",
+      "evaluation": {
+        "xgboost": {
+          "n": 1704,
+          "events": 145,
+          "prevalence": 0.08509389671361503,
+          "auroc": 0.8325894140806441,
+          "auprc": 0.3482791674977108,
+          "brier": 0.06574605598117204,
+          "mean_predicted": 0.08721122593084782,
+          "calibration_slope": 1.035001549009405,
+          "calibration_intercept": 0.03252896290044967,
+          "alerts_per_100_patients": 33.80281690140845,
+          "sensitivity": 0.8068965517241379,
+          "specificity": 0.7055805003207184,
+          "ppv": 0.203125,
+          "npv": 0.975177304964539,
+          "confusion": {
+            "tp": 117,
+            "fp": 459,
+            "fn": 28,
+            "tn": 1100
+          }
+        },
+        "logistic": {
+          "n": 1704,
+          "events": 145,
+          "prevalence": 0.08509389671361503,
+          "auroc": 0.7829820176505717,
+          "auprc": 0.2787754024112862,
+          "brier": 0.07008733189455446,
+          "mean_predicted": 0.08455720810279999,
+          "calibration_slope": 1.0801521978083832,
+          "calibration_intercept": 0.17492775248906806,
+          "alerts_per_100_patients": 33.80281690140845,
+          "sensitivity": 0.8068965517241379,
+          "specificity": 0.7055805003207184,
+          "ppv": 0.203125,
+          "npv": 0.975177304964539,
+          "confusion": {
+            "tp": 117,
+            "fp": 459,
+            "fn": 28,
+            "tn": 1100
+          }
+        },
+        "xgboost_uncalibrated_brier": 0.06582621444070799,
+        "xgboost_uncalibrated_mean_predicted": 0.0783098017635095,
+        "calibration_curve_quintiles": [
+          {
+            "n": 341,
+            "events": 5,
+            "mean_predicted": 0.013446466209976558,
+            "observed": 0.01466275659824047
+          },
+          {
+            "n": 341,
+            "events": 4,
+            "mean_predicted": 0.024515782773435673,
+            "observed": 0.011730205278592375
+          },
+          {
+            "n": 341,
+            "events": 10,
+            "mean_predicted": 0.04446371253840487,
+            "observed": 0.02932551319648094
+          },
+          {
+            "n": 341,
+            "events": 29,
+            "mean_predicted": 0.08500069504868163,
+            "observed": 0.08504398826979472
+          },
+          {
+            "n": 340,
+            "events": 97,
+            "mean_predicted": 0.2691630561636018,
+            "observed": 0.2852941176470588
+          }
+        ],
+        "fold_thresholds": [
+          0.07095387882605984,
+          0.06993224100136547,
+          0.07185763630775377,
+          0.08170493647439792,
+          0.0660528960300368
+        ],
+        "folds": [
+          {
+            "fold": 0,
+            "n_train": 1363,
+            "n_test": 341,
+            "events_train": 116,
+            "events_test": 29
+          },
+          {
+            "fold": 1,
+            "n_train": 1363,
+            "n_test": 341,
+            "events_train": 116,
+            "events_test": 29
+          },
+          {
+            "fold": 2,
+            "n_train": 1363,
+            "n_test": 341,
+            "events_train": 116,
+            "events_test": 29
+          },
+          {
+            "fold": 3,
+            "n_train": 1363,
+            "n_test": 341,
+            "events_train": 116,
+            "events_test": 29
+          },
+          {
+            "fold": 4,
+            "n_train": 1364,
+            "n_test": 340,
+            "events_train": 116,
+            "events_test": 29
+          }
+        ],
+        "bootstrap_95ci_all_patients": {
+          "xgboost_auroc": [
+            0.79612953194122,
+            0.8673544649855501
+          ],
+          "xgboost_auprc": [
+            0.2824878893672947,
+            0.4337677123057669
+          ],
+          "xgboost_brier": [
+            0.05698455063551442,
+            0.07480960749928911
+          ],
+          "logistic_auroc": [
+            0.7435496968396144,
+            0.8193672140461169
+          ],
+          "logistic_auprc": [
+            0.22179915011560092,
+            0.35830179968272563
+          ],
+          "logistic_brier": [
+            0.060704935847609685,
+            0.08013220476712836
+          ],
+          "ppv": [
+            0.1714799997685828,
+            0.23559344218652942
+          ],
+          "sensitivity": [
+            0.7412524525833878,
+            0.8687553879310345
+          ],
+          "specificity": [
+            0.6825643592114582,
+            0.7282543157636525
+          ],
+          "alerts_per_100_patients": [
+            31.571302816901408,
+            36.15023474178404
+          ],
+          "auroc_diff_xgboost_minus_logistic": [
+            0.02250210650141431,
+            0.0775640402238277
+          ]
+        },
+        "same_sample_baselines": {
+          "predictedicumortality": {
+            "n": 1383,
+            "events": 121,
+            "excluded_missing_baseline": 321,
+            "bootstrap_95ci": {
+              "xgboost_auroc": [
+                0.8089727195229074,
+                0.8774018663856793
+              ],
+              "xgboost_auprc": [
+                0.2850653241282747,
+                0.4515414898223918
+              ],
+              "xgboost_brier": [
+                0.0575976475147449,
+                0.07781422822738727
+              ],
+              "logistic_auroc": [
+                0.7395683390731697,
+                0.8230682925182637
+              ],
+              "logistic_auprc": [
+                0.22970609829278554,
+                0.3864070773809272
+              ],
+              "logistic_brier": [
+                0.06073736121568101,
+                0.08198140006970145
+              ],
+              "predictedicumortality_auroc": [
+                0.828712760650687,
+                0.8908790779734326
+              ],
+              "predictedicumortality_auprc": [
+                0.3524004150887739,
+                0.5352072385917616
+              ],
+              "predictedicumortality_brier": [
+                0.05324667650615752,
+                0.07533109779405102
+              ],
+              "ppv": [
+                0.17429148699590488,
+                0.24644583515945237
+              ],
+              "sensitivity": [
+                0.767436848436247,
+                0.8968406593406593
+              ],
+              "specificity": [
+                0.6704173328064092,
+                0.7217422759681253
+              ],
+              "alerts_per_100_patients": [
+                32.608459869848154,
+                37.59942154736081
+              ],
+              "auroc_diff_xgboost_minus_logistic": [
+                0.0325958551461764,
+                0.09173622179528293
+              ],
+              "auroc_diff_xgboost_minus_predictedicumortality": [
+                -0.047193220051178195,
+                0.015387704862816516
+              ]
+            },
+            "xgboost": {
+              "auroc": 0.8438658301790416,
+              "auprc": 0.3544402056456368,
+              "brier": 0.06711402111057183
+            },
+            "logistic": {
+              "auroc": 0.7814697908344357,
+              "auprc": 0.2992080492359359,
+              "brier": 0.07104939623654324
+            },
+            "predictedicumortality": {
+              "auroc": 0.8599952849340545,
+              "auprc": 0.4396889721459998,
+              "brier": 0.06389712440998813
+            }
+          },
+          "apachescore": {
+            "n": 1417,
+            "events": 122,
+            "excluded_missing_baseline": 287,
+            "bootstrap_95ci": {
+              "xgboost_auroc": [
+                0.8097658049951744,
+                0.8776995737011105
+              ],
+              "xgboost_auprc": [
+                0.288204058289149,
+                0.45771466419851137
+              ],
+              "xgboost_brier": [
+                0.056335915104546955,
+                0.07599568652795563
+              ],
+              "logistic_auroc": [
+                0.7393919602754054,
+                0.8261273806557452
+              ],
+              "logistic_auprc": [
+                0.2309335068686215,
+                0.3957582769932314
+              ],
+              "logistic_brier": [
+                0.0591396110838165,
+                0.08078461609059105
+              ],
+              "apachescore_auroc": [
+                0.7662172026442755,
+                0.8459527670047343
+              ],
+              "apachescore_auprc": [
+                0.31349093311262116,
+                0.490449267361112
+              ],
+              "apachescore_brier": [
+                0.8976711362032463,
+                0.9280169371912491
+              ],
+              "ppv": [
+                0.16910080828610183,
+                0.24416379665704824
+              ],
+              "sensitivity": [
+                0.7678526334776336,
+                0.896551724137931
+              ],
+              "specificity": [
+                0.672063384596421,
+                0.7218829371854537
+              ],
+              "alerts_per_100_patients": [
+                32.32180663373324,
+                37.4029640084686
+              ],
+              "auroc_diff_xgboost_minus_logistic": [
+                0.031455761641871714,
+                0.09118429547801035
+              ],
+              "auroc_diff_xgboost_minus_apachescore": [
+                -0.0009349966661891306,
+                0.07625122319838602
+              ]
+            },
+            "xgboost": {
+              "auroc": 0.846268751186784,
+              "auprc": 0.36292755671346905,
+              "brier": 0.06565012478819997
+            },
+            "logistic": {
+              "auroc": 0.7859801253243875,
+              "auprc": 0.3053710179459854,
+              "brier": 0.06962839529558636
+            },
+            "apachescore": {
+              "auroc": 0.808051142477372,
+              "auprc": 0.3998947971700564
+            }
+          }
+        }
+      }
+    },
+    "deterioration_24h": {
+      "target": "deterioration_24h",
+      "definition": "new vasopressor or invasive ventilation starting in (360, 1800] min, among patients with no such event at or before t=360.  Discharge or death without the event in the window is a competing event counted as no event: the estimand is cumulative incidence in this ICU stay.",
+      "prediction_time_minutes": 360,
+      "features": [
+        "gender",
+        "unitvisitnumber",
+        "admissionweight",
+        "admissionheight",
+        "age_clean",
+        "total_vitals_count",
+        "heartrate_mean",
+        "heartrate_min",
+        "heartrate_max",
+        "heartrate_std",
+        "respiration_mean",
+        "respiration_min",
+        "respiration_max",
+        "respiration_std",
+        "sao2_mean",
+        "sao2_min",
+        "sao2_max",
+        "sao2_std",
+        "temperature_mean",
+        "temperature_min",
+        "temperature_max",
+        "temperature_std",
+        "sbp_mean",
+        "sbp_min",
+        "sbp_max",
+        "sbp_std",
+        "dbp_mean",
+        "dbp_min",
+        "dbp_max",
+        "dbp_std",
+        "meanbp_mean",
+        "meanbp_min",
+        "meanbp_max",
+        "meanbp_std",
+        "total_labs_count",
+        "lactate_mean",
+        "lactate_min",
+        "lactate_max",
+        "lactate_missing",
+        "creatinine_mean",
+        "creatinine_min",
+        "creatinine_max",
+        "creatinine_missing",
+        "wbc_mean",
+        "wbc_min",
+        "wbc_max",
+        "wbc_missing",
+        "platelets_mean",
+        "platelets_min",
+        "platelets_max",
+        "platelets_missing",
+        "glucose_mean",
+        "glucose_min",
+        "glucose_max",
+        "glucose_missing",
+        "hemoglobin_mean",
+        "hemoglobin_min",
+        "hemoglobin_max",
+        "hemoglobin_missing",
+        "sodium_mean",
+        "sodium_min",
+        "sodium_max",
+        "sodium_missing",
+        "potassium_mean",
+        "potassium_min",
+        "potassium_max",
+        "potassium_missing",
+        "bun_mean",
+        "bun_min",
+        "bun_max",
+        "bun_missing",
+        "ph_mean",
+        "ph_min",
+        "ph_max",
+        "ph_missing",
+        "pao2_mean",
+        "pao2_min",
+        "pao2_max",
+        "pao2_missing",
+        "paco2_mean",
+        "paco2_min",
+        "paco2_max",
+        "paco2_missing",
+        "inr_mean",
+        "inr_min",
+        "inr_max",
+        "inr_missing",
+        "ptt_mean",
+        "ptt_min",
+        "ptt_max",
+        "ptt_missing",
+        "total_urine_6h",
+        "urine_missing",
+        "urine_rate_ml_kg_h",
+        "bmi",
+        "gcs_min",
+        "gcs_mean",
+        "gcs_missing",
+        "shock_index",
+        "bun_creatinine_ratio",
+        "map_sbp_ratio",
+        "pulse_pressure",
+        "o2_reserve",
+        "unittype_CCU-CTICU",
+        "unittype_CSICU",
+        "unittype_CTICU",
+        "unittype_Cardiac ICU",
+        "unittype_MICU",
+        "unittype_Med-Surg ICU",
+        "unittype_Neuro ICU",
+        "unittype_SICU",
+        "admissiontype_",
+        "admissiontype_Acute Care/Floor",
+        "admissiontype_Chest Pain Center",
+        "admissiontype_Direct Admit",
+        "admissiontype_Emergency Department",
+        "admissiontype_Floor",
+        "admissiontype_ICU",
+        "admissiontype_Operating Room",
+        "admissiontype_Other Hospital",
+        "admissiontype_Other ICU",
+        "admissiontype_PACU",
+        "admissiontype_Recovery Room",
+        "admissiontype_Step-Down Unit (SDU)"
+      ],
+      "n_features": 124,
+      "models": {
+        "xgboost": {
+          "pipeline": "deterioration_24h_pipeline.pkl",
+          "platt_coef": 0.7742093569850718,
+          "platt_intercept": -0.516995498756768,
+          "threshold": 0.035908270702734835,
+          "top_features_gain_share": {
+            "sbp_min": 0.029741153120994568,
+            "pao2_mean": 0.024777788668870926,
+            "paco2_max": 0.024252397939562798,
+            "pao2_max": 0.023346029222011566,
+            "total_vitals_count": 0.022262312471866608,
+            "ph_min": 0.022201627492904663,
+            "pao2_min": 0.0214289091527462,
+            "gcs_mean": 0.019209876656532288,
+            "o2_reserve": 0.01861611381173134,
+            "respiration_min": 0.01856285147368908,
+            "ph_mean": 0.01750357635319233,
+            "glucose_mean": 0.01711672730743885,
+            "wbc_mean": 0.016702493652701378,
+            "urine_rate_ml_kg_h": 0.01650567352771759,
+            "lactate_min": 0.016425814479589462,
+            "respiration_std": 0.01608237437903881,
+            "respiration_max": 0.01585651934146881,
+            "pulse_pressure": 0.015749553218483925,
+            "dbp_min": 0.015523022040724754,
+            "sbp_mean": 0.0154190082103014
+          }
+        },
+        "logistic": {
+          "pipeline": "deterioration_24h_logistic_pipeline.pkl",
+          "platt_coef": 0.5706024458063886,
+          "platt_intercept": -1.1432451881257453,
+          "threshold": 0.03677878501723937
+        }
+      },
+      "primary_model": "xgboost",
+      "threshold_rule": "highest threshold reaching 80% sensitivity on inner out-of-fold scores, fixed in advance",
+      "training_n": 1360,
+      "training_events": 61,
+      "prevalence": 0.04485294117647059,
+      "eligibility": "still in ICU and alive at t=360 AND no vasopressor or invasive ventilation started at or before t=360; do not score patients already on organ support",
+      "input": "first-6-hour aggregates with these exact column names; missing values as NaN, never invented defaults",
+      "output": "calibrated probability in [0,1] via training/predict.py",
+      "evaluation": {
+        "xgboost": {
+          "n": 1360,
+          "events": 61,
+          "prevalence": 0.04485294117647059,
+          "auroc": 0.7514229104355179,
+          "auprc": 0.11518225099618008,
+          "brier": 0.04163922023435871,
+          "mean_predicted": 0.04622187926497599,
+          "calibration_slope": 1.0563436484336324,
+          "calibration_intercept": 0.12081153928877386,
+          "alerts_per_100_patients": 49.19117647058823,
+          "sensitivity": 0.8360655737704918,
+          "specificity": 0.5242494226327945,
+          "ppv": 0.07623318385650224,
+          "npv": 0.9855282199710564,
+          "confusion": {
+            "tp": 51,
+            "fp": 618,
+            "fn": 10,
+            "tn": 681
+          }
+        },
+        "logistic": {
+          "n": 1360,
+          "events": 61,
+          "prevalence": 0.04485294117647059,
+          "auroc": 0.7442673431012506,
+          "auprc": 0.13177394393591085,
+          "brier": 0.041784456209241726,
+          "mean_predicted": 0.045129600572056755,
+          "calibration_slope": 0.9996006241736849,
+          "calibration_intercept": -0.008213841114285456,
+          "alerts_per_100_patients": 49.19117647058823,
+          "sensitivity": 0.8360655737704918,
+          "specificity": 0.5242494226327945,
+          "ppv": 0.07623318385650224,
+          "npv": 0.9855282199710564,
+          "confusion": {
+            "tp": 51,
+            "fp": 618,
+            "fn": 10,
+            "tn": 681
+          }
+        },
+        "xgboost_uncalibrated_brier": 0.04213905656680262,
+        "xgboost_uncalibrated_mean_predicted": 0.04090657217422952,
+        "calibration_curve_quintiles": [
+          {
+            "n": 272,
+            "events": 1,
+            "mean_predicted": 0.012924000257712672,
+            "observed": 0.003676470588235294
+          },
+          {
+            "n": 272,
+            "events": 6,
+            "mean_predicted": 0.022531608558713806,
+            "observed": 0.022058823529411766
+          },
+          {
+            "n": 272,
+            "events": 9,
+            "mean_predicted": 0.03368573329361386,
+            "observed": 0.03308823529411765
+          },
+          {
+            "n": 272,
+            "events": 13,
+            "mean_predicted": 0.05137130160670308,
+            "observed": 0.04779411764705882
+          },
+          {
+            "n": 272,
+            "events": 32,
+            "mean_predicted": 0.11059675260813655,
+            "observed": 0.11764705882352941
+          }
+        ],
+        "fold_thresholds": [
+          0.03515701508523705,
+          0.031633248578463884,
+          0.035206629449588904,
+          0.03467954136712176,
+          0.03286409214736865
+        ],
+        "folds": [
+          {
+            "fold": 0,
+            "n_train": 1088,
+            "n_test": 272,
+            "events_train": 49,
+            "events_test": 12
+          },
+          {
+            "fold": 1,
+            "n_train": 1088,
+            "n_test": 272,
+            "events_train": 49,
+            "events_test": 12
+          },
+          {
+            "fold": 2,
+            "n_train": 1088,
+            "n_test": 272,
+            "events_train": 49,
+            "events_test": 12
+          },
+          {
+            "fold": 3,
+            "n_train": 1088,
+            "n_test": 272,
+            "events_train": 49,
+            "events_test": 12
+          },
+          {
+            "fold": 4,
+            "n_train": 1088,
+            "n_test": 272,
+            "events_train": 48,
+            "events_test": 13
+          }
+        ],
+        "bootstrap_95ci_all_patients": {
+          "xgboost_auroc": [
+            0.6955263023825096,
+            0.8033416405371501
+          ],
+          "xgboost_auprc": [
+            0.08078915780558943,
+            0.17929173938711176
+          ],
+          "xgboost_brier": [
+            0.03241952069855824,
+            0.051170818550056195
+          ],
+          "logistic_auroc": [
+            0.6840490381775668,
+            0.8033156690337775
+          ],
+          "logistic_auprc": [
+            0.08801108351645585,
+            0.2146438238791554
+          ],
+          "logistic_brier": [
+            0.03263249427389525,
+            0.05149738122507344
+          ],
+          "ppv": [
+            0.05684371963070942,
+            0.09687045920268256
+          ],
+          "sensitivity": [
+            0.7384615384615385,
+            0.920658263305322
+          ],
+          "specificity": [
+            0.49768151769778113,
+            0.5501600049476957
+          ],
+          "alerts_per_100_patients": [
+            46.69117647058824,
+            51.84007352941176
+          ],
+          "auroc_diff_xgboost_minus_logistic": [
+            -0.04442746800758045,
+            0.05690090789547299
+          ]
+        },
+        "same_sample_baselines": {
+          "apachescore": {
+            "n": 1123,
+            "events": 52,
+            "excluded_missing_baseline": 237,
+            "bootstrap_95ci": {
+              "xgboost_auroc": [
+                0.6795009713357869,
+                0.8073067956871591
+              ],
+              "xgboost_auprc": [
+                0.07895346274781927,
+                0.18977157278450812
+              ],
+              "xgboost_brier": [
+                0.03281690663991329,
+                0.05390014275033832
+              ],
+              "logistic_auroc": [
+                0.663511262071606,
+                0.8054078236483172
+              ],
+              "logistic_auprc": [
+                0.08885316319980222,
+                0.23108016474443177
+              ],
+              "logistic_brier": [
+                0.03282382657728076,
+                0.05432367678390348
+              ],
+              "apachescore_auroc": [
+                0.6710630387448714,
+                0.8148662953449414
+              ],
+              "apachescore_auprc": [
+                0.12471425551399987,
+                0.3386694032297589
+              ],
+              "apachescore_brier": [
+                0.9394479073909172,
+                0.9643811219946572
+              ],
+              "ppv": [
+                0.053510119940029986,
+                0.09499349032785874
+              ],
+              "sensitivity": [
+                0.72,
+                0.9231132075471696
+              ],
+              "specificity": [
+                0.4635255521587942,
+                0.5253334692121294
+              ],
+              "alerts_per_100_patients": [
+                49.06500445235975,
+                55.12021371326803
+              ],
+              "auroc_diff_xgboost_minus_logistic": [
+                -0.049298957961431605,
+                0.06806567565340929
+              ],
+              "auroc_diff_xgboost_minus_apachescore": [
+                -0.07507694087745312,
+                0.0750433778116498
+              ]
+            },
+            "xgboost": {
+              "auroc": 0.7438052143934497,
+              "auprc": 0.11787240470436255,
+              "brier": 0.04295153059606498
+            },
+            "logistic": {
+              "auroc": 0.7346656611362493,
+              "auprc": 0.13714272720460646,
+              "brier": 0.043098362011343296
+            },
+            "apachescore": {
+              "auroc": 0.7444785606550313,
+              "auprc": 0.21493489656677084
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@ ICU Guard v5.0 — LLM Copilot Interaction Audit Logger
 Maintains regulatory tracking for all natural language generation events.
 Guarantees:
 - Zero API keys logged.
-- Zero PHI logged (all entries are pre-sanitized).
+- Entries are scrubbed first; free text can still leak, so do not log identifying input.
 - Latency, token metrics, and fallback status tracking.
 """
 

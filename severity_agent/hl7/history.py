@@ -25,14 +25,14 @@ class PredictionRecord:
     sim_time_minutes: float = 0.0
     sim_time_str: str = "00:00"
     mortality_risk: float = 0.0
-    deterioration_risk: float = 0.0
-    severe_risk: float = 0.0
+    deterioration_risk: Optional[float] = None  # None = not applicable (already on organ support), never 0
+    severe_risk: Optional[float] = None  # retired target; kept nullable so old records read back honestly
     predicted_tier: str = "STABLE"
     effective_tier: str = "STABLE"
     trajectory: str = "STABLE"
     delta_mortality: float = 0.0
-    delta_deterioration: float = 0.0
-    delta_severe: float = 0.0
+    delta_deterioration: Optional[float] = None
+    delta_severe: Optional[float] = None
     active_patterns: List[Dict[str, Any]] = field(default_factory=list)
     features_snapshot: Dict[str, Any] = field(default_factory=dict)
     raw_assessment: Dict[str, Any] = field(default_factory=dict)
@@ -84,14 +84,14 @@ class PredictionHistory:
                     sim_time_minutes REAL NOT NULL,
                     sim_time_str TEXT NOT NULL,
                     mortality_risk REAL NOT NULL,
-                    deterioration_risk REAL NOT NULL,
-                    severe_risk REAL NOT NULL,
+                    deterioration_risk REAL,
+                    severe_risk REAL,
                     predicted_tier TEXT NOT NULL,
                     effective_tier TEXT NOT NULL,
                     trajectory TEXT NOT NULL,
                     delta_mortality REAL NOT NULL,
-                    delta_deterioration REAL NOT NULL,
-                    delta_severe REAL NOT NULL,
+                    delta_deterioration REAL,
+                    delta_severe REAL,
                     active_patterns TEXT,
                     features_snapshot TEXT,
                     raw_assessment TEXT
@@ -129,9 +129,19 @@ class PredictionHistory:
             sim_str = self.format_sim_time(sim_minutes=sim_time_minutes)
 
             probs = assessment_dict.get("probabilities", {})
-            mort_risk = float(probs.get("mortality_risk", probs.get("p_mortality", 0.0)))
-            det_risk = float(probs.get("deterioration_risk", probs.get("p_deterioration", 0.0)))
-            sev_risk = float(probs.get("severe_risk", probs.get("p_severe", 0.0)))
+            # Absent stays absent in SQLite too (NULL). Storing 0.0 for a
+            # patient already on a ventilator drew a flat reassuring line
+            # at zero for exactly the sickest records.
+            def _p(*keys):
+                for k in keys:
+                    if probs.get(k) is not None:
+                        return float(probs[k])
+                return None
+            mort_risk = _p("mortality_risk", "p_mortality")
+            if mort_risk is None:
+                raise ValueError("assessment has no mortality probability; refusing to store 0.0")
+            det_risk = _p("deterioration_risk", "p_deterioration")
+            sev_risk = _p("severe_risk", "p_severe")
             raw_tier = str(assessment_dict.get("severity_tier", "STABLE"))
             eff_tier = effective_tier or raw_tier
 
@@ -143,12 +153,14 @@ class PredictionHistory:
             prev = self._get_latest_unlocked(patient_id)
             if prev:
                 delta_mort = mort_risk - prev.mortality_risk
-                delta_det = det_risk - prev.deterioration_risk
-                delta_sev = sev_risk - prev.severe_risk
+                delta_det = (det_risk - prev.deterioration_risk
+                             if det_risk is not None and prev.deterioration_risk is not None else None)
+                delta_sev = (sev_risk - prev.severe_risk
+                             if sev_risk is not None and prev.severe_risk is not None else None)
             else:
                 delta_mort = 0.0
-                delta_det = 0.0
-                delta_sev = 0.0
+                delta_det = None
+                delta_sev = None
 
             feats = features_snapshot or {}
 
@@ -281,8 +293,8 @@ class PredictionHistory:
             "step_deterioration": latest.delta_deterioration,
             "step_severe": latest.delta_severe,
             "total_mortality": latest.mortality_risk - first.mortality_risk,
-            "total_deterioration": latest.deterioration_risk - first.deterioration_risk,
-            "total_severe": latest.severe_risk - first.severe_risk,
+            "total_deterioration": (latest.deterioration_risk - first.deterioration_risk if latest.deterioration_risk is not None and first.deterioration_risk is not None else None),
+            "total_severe": (latest.severe_risk - first.severe_risk if latest.severe_risk is not None and first.severe_risk is not None else None),
         }
 
     def clear_history(self, patient_id: Optional[str] = None) -> None:
@@ -315,14 +327,14 @@ class PredictionHistory:
             sim_time_minutes=float(sim_min),
             sim_time_str=sim_str,
             mortality_risk=float(mort),
-            deterioration_risk=float(det),
-            severe_risk=float(sev),
+            deterioration_risk=None if det is None else float(det),
+            severe_risk=None if sev is None else float(sev),
             predicted_tier=pred_tier,
             effective_tier=eff_tier,
             trajectory=traj,
             delta_mortality=float(d_mort),
-            delta_deterioration=float(d_det),
-            delta_severe=float(d_sev),
+            delta_deterioration=None if d_det is None else float(d_det),
+            delta_severe=None if d_sev is None else float(d_sev),
             active_patterns=json.loads(pats) if pats else [],
             features_snapshot=json.loads(feats) if feats else {},
             raw_assessment=json.loads(raw_assess) if raw_assess else {},

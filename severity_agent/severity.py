@@ -1,15 +1,15 @@
 """
-ICU Guard v4.2 — Severity Evaluator & Safety Override Engine
+ICU Guard v4.2 — Severity Evaluator & arbitration
 ============================================================
 Computes final patient clinical triage tier (STABLE, MODERATE, HIGH, CRITICAL)
 by combining:
-1. Multi-Target ML Probabilities (Mortality, Deterioration, Severity)
+1. Calibrated v2 model probabilities (mortality; deterioration only when eligible)
 2. Organ System Failure Burden (Max organ grade, count of compromised organs)
-3. Pattern Multi-System Syndromes (Septic Shock, ARDS, MOF)
+3. Combinations of rule flags that fired in the same window
 4. Absolute Physiological Red Flags (Safety Overrides that force CRITICAL status)
 
 CLINICAL SAFETY PRINCIPLE:
-The Safety Override Engine is strictly non-downgrading. It can escalate a patient's
+The arbitration is strictly non-downgrading. It can escalate a patient's
 triage tier (e.g. from MODERATE to CRITICAL upon discovering MAP < 50), but will
 NEVER demote a patient to a lower tier than what machine learning risk thresholds prescribe.
 """
@@ -25,7 +25,8 @@ from severity_agent.config import (
     SEVERITY_LEVELS,
     SEVERITY_ORDER,
     ABSOLUTE_RED_FLAGS,
-    ML_PROBABILITY_THRESHOLDS
+    ML_PROBABILITY_THRESHOLDS,
+    SOFA_SYSTEMS
 )
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,10 @@ class SeverityAssessment:
     active_red_flags: List[str] = field(default_factory=list)
     overall_score: float = 0.0       # Composite severity index (0.0 to 10.0)
     recommended_clinical_action: str = ""
+    # Systems the data could not support. A tier built on three assessed
+    # systems is a different claim from one built on eleven, so the tier
+    # travels with what it does not know.
+    insufficient_systems: List[str] = field(default_factory=list)
 
     @property
     def is_critical(self) -> bool:
@@ -49,7 +54,7 @@ class SeverityAssessment:
 
 
 class SeverityEvaluator:
-    """Evaluates multi-modal physiological severity with non-downgrading safety guarantees."""
+    """Evaluates multi-modal physiological severity with non-downgrading arbitration."""
 
     def __init__(self):
         self.levels = SEVERITY_LEVELS
@@ -66,7 +71,7 @@ class SeverityEvaluator:
         Synthesize multi-modal severity and apply absolute safety overrides.
         
         Args:
-            probabilities: Dict with 'p_mortality', 'p_deterioration', 'p_severe'
+            probabilities: Dict that may hold 'p_mortality' and 'p_deterioration'. A missing key means not applicable (ineligible at hour 6) or no model ran; it is never 0.0
             organ_assessments: Dict of organ assessments from organ detectors
             patterns: List of detected clinical syndrome patterns
             vitals: Raw patient vital signs and lab values
@@ -74,77 +79,126 @@ class SeverityEvaluator:
         escalation_reasons: List[str] = []
         active_red_flags: List[str] = []
 
-        p_m = probabilities.get('p_mortality', 0.0)
-        p_d = probabilities.get('p_deterioration', 0.0)
-        p_s = probabilities.get('p_severe', 0.0)
+        # Absent is absent. .get(key, 0.0) here turned "already on a
+        # ventilator, so the deterioration question does not apply" into
+        # "no risk", and it did the same for the dropped severe target.
+        p_m = probabilities.get('p_mortality')
+        p_d = probabilities.get('p_deterioration')
 
         # -------------------------------------------------------------
         # 1. Base Machine Learning Triage Tier
         # -------------------------------------------------------------
-        # Pipeline rules:
-        # CRITICAL: p_mortality > 0.70 or p_deterioration > 0.85
-        # HIGH: p_mortality > 0.40 or p_deterioration > 0.50
-        # MODERATE: p_severe > 0.50 or p_deterioration > 0.30 or p_mortality > 0.20
-        # STABLE: Default
+        # Rungs come from out-of-fold operating points (config.py /
+        # tier_thresholds.json): mortality at its shipped 80%-sensitivity
+        # threshold, then 90% and 95% specificity; deterioration at 80%
+        # and 90% specificity and never CRITICAL, because 61 events and a
+        # PPV around 0.13 cannot carry that word. An ineligible or unrun
+        # model simply does not vote.
         ml_cfg = ML_PROBABILITY_THRESHOLDS
-        if p_m > ml_cfg['mortality']['critical'] or p_d > ml_cfg['deterioration']['critical']:
+        def _at(p, target, rung):
+            thr = ml_cfg.get(target, {}).get(rung)
+            return p is not None and thr is not None and p >= thr
+        if _at(p_m, 'mortality', 'critical'):
             ml_tier = "CRITICAL"
-        elif p_m > ml_cfg['mortality']['high'] or p_d > ml_cfg['deterioration']['high']:
+        elif _at(p_m, 'mortality', 'high') or _at(p_d, 'deterioration', 'high'):
             ml_tier = "HIGH"
-        elif p_s > ml_cfg['severe']['moderate'] or p_d > ml_cfg['deterioration']['moderate'] or p_m > ml_cfg['mortality']['moderate']:
+        elif _at(p_m, 'mortality', 'moderate') or _at(p_d, 'deterioration', 'moderate'):
             ml_tier = "MODERATE"
         else:
             ml_tier = "STABLE"
 
         # -------------------------------------------------------------
-        # 2. Physiological Organ Burden Triage Tier
+        # 2. Organ burden, over the six SOFA systems only
         # -------------------------------------------------------------
-        max_organ_grade = max((a.grade for a in organ_assessments.values()), default=0)
-        compromised_organs_count = sum(1 for a in organ_assessments.values() if a.grade >= 1)
-        critical_organs_count = sum(1 for a in organ_assessments.values() if a.grade >= 2)
+        # This restores the design ARCHITECTURE.md documents (>=2 grade-3
+        # organs -> CRITICAL, >=3 grade-2 organs -> HIGH, red flags force
+        # CRITICAL) and fills the gaps it left. The code had drifted to
+        # "any grade 3, or any two of eleven detectors at grade >= 2", which
+        # on six-hour worst values fired for 1,527 of 1,706 patients.
+        #
+        # Why these rungs, stated before the distribution was measured:
+        # - Failure means grade 3, and multi-organ failure means more than
+        #   one of them. A single failing system is urgent, and it is also
+        #   what a large share of an ICU is there for, so it lands at HIGH
+        #   unless a red flag says the patient is in immediate danger.
+        # - Grade 2 is dysfunction. Three dysfunctional systems is a
+        #   different patient from one, which is the documented HIGH rung;
+        #   one or two is MODERATE.
+        # - A single mild derangement (grade 1) does not move the tier. It
+        #   stays visible as evidence. Triage that escalates on any
+        #   abnormal number is the alarm fatigue this project complains
+        #   about in its own documentation.
+        # - Sepsis, metabolic, endocrine, hematologic and nutritional
+        #   findings are not organ failure, so they cannot build a CRITICAL
+        #   pair. A severe one still raises MODERATE, and the genuinely
+        #   dangerous values (pH, lactate, glucose, potassium, platelets)
+        #   are already red flags below.
+        # - Syndrome patterns no longer force CRITICAL. They are computed
+        #   from these same grades, so letting them override double-counts
+        #   one finding, and several are screens rather than diagnoses on
+        #   this data (ARDS without FiO2, PEEP or imaging, for example).
+        #   An IMMEDIATE pattern raises the floor to HIGH instead.
+        # DECISION NEEDED (Abdallah / clinical supervisor): the single
+        # grade-3 rung and the IMMEDIATE-pattern floor are judgement calls,
+        # and worst-in-six-hours aggregates cannot tell a brief artifact
+        # from a sustained insult. Persistence needs the time series, which
+        # the cohort does not carry.
+        sofa = {n: organ_assessments[n] for n in SOFA_SYSTEMS if n in organ_assessments}
+        insufficient = [n for n, a in organ_assessments.items() if a.grade is None]
+        max_organ_grade = max((a.grade for a in sofa.values() if a.grade is not None), default=0)
+        failing = [n for n, a in sofa.items() if a.at_least(3)]
+        dysfunctional = [n for n, a in sofa.items() if a.at_least(2)]
+        mild = [n for n, a in sofa.items() if a.grade == 1]
+        other_severe = [n for n, a in organ_assessments.items()
+                        if n not in SOFA_SYSTEMS and a.at_least(2)]
+        compromised_organs_count = len(dysfunctional) + len(mild)
+        critical_organs_count = len(failing)
+        immediate_patterns = [p for p in patterns if p.detected and p.urgency_tier == "IMMEDIATE"]
 
-        if max_organ_grade >= 3 or critical_organs_count >= 2:
+        # One failed system with dysfunction in two more is multi-organ
+        # failure in evolution, not a stable single-organ problem. The
+        # simulated septic-shock trajectory found this gap: MAP in the 50s
+        # on norepinephrine, lactate 7.5, creatinine 2.8 and SaO2 88% came
+        # out HIGH because only one system had crossed grade 3.
+        if len(failing) >= 2 or (len(failing) == 1 and len(dysfunctional) >= 3):
             organ_tier = "CRITICAL"
-        elif max_organ_grade == 2 or compromised_organs_count >= 2:
+        elif len(failing) == 1 or len(dysfunctional) >= 3 or immediate_patterns:
             organ_tier = "HIGH"
-        elif max_organ_grade == 1:
+        elif dysfunctional or len(mild) >= 2 or other_severe:
             organ_tier = "MODERATE"
         else:
             organ_tier = "STABLE"
 
         # -------------------------------------------------------------
-        # 3. Check Absolute Red Flags (Mandate Immediate CRITICAL)
+        # 3. Absolute red flags (cleaned inputs; see data_quality.py)
         # -------------------------------------------------------------
         red_flags_triggered = self._check_red_flags(vitals)
         if red_flags_triggered:
             active_red_flags.extend(red_flags_triggered)
             escalation_reasons.extend(red_flags_triggered)
+        for pat in immediate_patterns:
+            escalation_reasons.append(
+                f"Syndrome flag for review: {pat.pattern_name} ({pat.confidence} confidence). "
+                "Patterns are derived from the organ grades, so they raise the floor to HIGH "
+                "rather than forcing CRITICAL on their own.")
 
         # -------------------------------------------------------------
-        # 4. Check Pattern Syndrome Escalate
+        # 4. Non-downgrading arbitration
         # -------------------------------------------------------------
-        for pat in patterns:
-            if pat.detected and pat.urgency_tier == "IMMEDIATE":
-                escalation_reasons.append(f"Syndrome Escalation: {pat.pattern_name} detected ({pat.confidence} confidence).")
-
-        # -------------------------------------------------------------
-        # 5. Non-Downgrading Triage Arbitration
-        # -------------------------------------------------------------
-        # Start with ML tier
         candidate_tier = ml_tier
-
-        # If organ burden is higher, escalate
         if self.order[organ_tier] > self.order[candidate_tier]:
             escalation_reasons.append(
-                f"Organ Burden Escalation: {critical_organs_count} critical organs (Max Grade {max_organ_grade}) escalated tier from {candidate_tier} to {organ_tier}."
-            )
+                f"Organ burden: {len(failing)} SOFA system(s) failing "
+                f"({', '.join(failing) or 'none'}), {len(dysfunctional)} at grade >= 2, "
+                f"escalated tier from {candidate_tier} to {organ_tier}.")
             candidate_tier = organ_tier
-
-        # If any absolute red flag is present, force CRITICAL
-        if active_red_flags or any(pat.detected and pat.urgency_tier == "IMMEDIATE" for pat in patterns):
-            if candidate_tier != "CRITICAL":
-                escalation_reasons.append(f"Safety Override: Tier forced to CRITICAL due to absolute life-threat conditions.")
+        if active_red_flags and candidate_tier != "CRITICAL":
+            escalation_reasons.append("Safety override: tier forced to CRITICAL by an absolute red flag.")
             candidate_tier = "CRITICAL"
+        if insufficient:
+            escalation_reasons.append(
+                f"Not assessed for lack of data: {', '.join(insufficient)}. "
+                "These systems neither support nor argue against the tier.")
 
         escalation_occurred = (candidate_tier != ml_tier)
 
@@ -152,8 +206,10 @@ class SeverityEvaluator:
         # 6. Composite Severity Index (0.0 to 10.0 scale)
         # -------------------------------------------------------------
         # 40% ML Max Prob + 40% Max Organ Grade (normalized to 1) + 20% Organ Burden
-        max_prob = max(p_m, p_d, p_s)
-        total_organs = max(1, len(organ_assessments))
+        # Only models that actually scored this record; with none, the
+        # index is rules alone rather than a fabricated zero risk.
+        max_prob = max([p for p in (p_m, p_d) if p is not None], default=0.0)
+        total_organs = max(1, sum(1 for a in sofa.values() if a.grade is not None))
         organ_ratio = min(1.0, compromised_organs_count / float(total_organs))
         grade_ratio = max_organ_grade / 3.0
         composite_score = round(
@@ -164,12 +220,15 @@ class SeverityEvaluator:
         if active_red_flags and composite_score < 8.5:
             composite_score = 8.5
 
-        # Actions map
+        # Review priority only. The old map ordered intubation, invasive
+        # lines and a resuscitation bundle for every CRITICAL tier, including
+        # tiers driven by a glucose or BMI value. A tier cannot know what a
+        # patient needs; it can only say how soon someone should look.
         action_map = {
-            "CRITICAL": "Immediate intensivist bedside arrival; prepare emergency intubation / invasive lines; active resuscitation bundle.",
-            "HIGH":     "Urgent clinical evaluation within 15 minutes; repeat blood gas; step-down or ICU bed allocation; strict hemodynamic monitoring.",
-            "MODERATE": "Enhanced surveillance; repeat vital signs hourly; evaluate fluid response and renal clearance trends.",
-            "STABLE":   "Maintain standard ICU protocol; continue scheduled medication and routine vital signs observation."
+            "CRITICAL": "Flag for immediate clinician review. The tier reflects rule flags and calibrated hour-6 model probabilities on historical data; it does not specify any treatment.",
+            "HIGH":     "Flag for urgent clinician review, including the systems that could not be assessed.",
+            "MODERATE": "Flag for clinician review. Check whether the extreme values persisted and obtain missing measurements.",
+            "STABLE":   "No rule flag raised this tier on the data available. That is not a clinical assessment of stability, particularly where systems were not assessed."
         }
 
         return SeverityAssessment(
@@ -180,11 +239,17 @@ class SeverityEvaluator:
             escalation_reasons=escalation_reasons,
             active_red_flags=active_red_flags,
             overall_score=composite_score,
-            recommended_clinical_action=action_map[candidate_tier]
+            recommended_clinical_action=action_map[candidate_tier],
+            insufficient_systems=insufficient
         )
 
     def _check_red_flags(self, vitals: Dict[str, Any]) -> List[str]:
-        """Scan for critical red flags that mandate immediate emergency escalation."""
+        """Extreme recorded values that raise the tier to CRITICAL.
+
+        A red flag means a value crossed a threshold at least once in six
+        hours. It does not confirm the reading was real or sustained, and it
+        misses threats these aggregates never record.
+        """
         flags: List[str] = []
         cfg = ABSOLUTE_RED_FLAGS
 
@@ -199,10 +264,17 @@ class SeverityEvaluator:
                             continue
             return None
 
-        # GCS <= 8
+        # GCS <= 8. DECISION NEEDED: 78 of the 112 such patients in this
+        # cohort were already ventilated, where "airway loss" is the wrong
+        # reason and sedation may explain the score. The flag stays, because
+        # GCS <= 8 is critical illness either way, but it now says which
+        # situation it found instead of ordering an airway that exists.
         gcs = get_v('gcs_min', 'gcs_mean', 'gcs')
         if gcs is not None and gcs <= cfg.get('gcs_min', 8.0):
-            flags.append(f"ABSOLUTE RED FLAG: Coma / Airway loss (GCS {gcs:.0f} <= {cfg['gcs_min']:.0f})")
+            vent = get_v('ventilation_6h')
+            context = ("already ventilated; airway secured, score may reflect sedation"
+                       if vent == 1 else "not recorded as ventilated; airway at risk")
+            flags.append(f"ABSOLUTE RED FLAG: Coma (GCS {gcs:.0f} <= {cfg['gcs_min']:.0f}; {context})")
 
         # MAP < 50
         map_val = get_v('meanbp_min', 'meanbp_mean', 'meanbp')

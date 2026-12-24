@@ -3,7 +3,7 @@ scheduler.py — Continuous Prediction Scheduler
 ===============================================
 Executes periodic longitudinal clinical risk evaluations every 5 simulated minutes,
 orchestrates SeverityAgent reasoning, tracks trajectory velocities, detects acute
-tier escalations, and persists time-series history for real-time ICU surveillance.
+tier escalations, and keeps the synthetic series in memory.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class PredictionScheduler:
     Executes assessments at fixed intervals (default: 5 simulated minutes).
     """
 
-    DEFAULT_BUNDLE_PATH = "model_artifacts/icu_guard_v4_2_agent_bundle.pkl"
+    DEFAULT_BUNDLE_PATH = "model_artifacts_v2"
 
     def __init__(
         self,
@@ -68,7 +68,7 @@ class PredictionScheduler:
                     logger.info(f"[PredictionScheduler] Loading SeverityAgent from: {resolved_bundle}")
                     self.agent = SeverityAgent(bundle_path=resolved_bundle)
                 except Exception as e:
-                    logger.warning(f"[PredictionScheduler] Failed to load agent bundle: {e}. Using fallback evaluator.")
+                    logger.error(f"[PredictionScheduler] Failed to load v2 models: {e}. Steps will raise rather than invent numbers.")
                     self.agent = None
             else:
                 self.agent = None
@@ -276,7 +276,8 @@ class PredictionScheduler:
             sim_time_str=sim_str,
             title=f"Continuous Assessment ({sim_str})",
             description=(
-                f"Det: {record.deterioration_risk*100:.1f}% (Δ {record.delta_deterioration*100:+.1f}%), "
+                (f"Det 24h: {record.deterioration_risk*100:.1f}%, " if record.deterioration_risk is not None
+                 else "Det 24h: not applicable (organ support started), ") +
                 f"Mort: {record.mortality_risk*100:.1f}%, Tier: {effective_tier}, Traj: {record.trajectory}"
             ),
             severity="WARNING" if effective_tier in ("HIGH", "CRITICAL") else "INFO",
@@ -288,134 +289,45 @@ class PredictionScheduler:
             try:
                 self.on_prediction(record)
             except Exception as e:
-                logger.error(f"[PredictionScheduler] on_prediction error: {e}")
+                logger.exception("[PredictionScheduler] on_prediction error")
 
         return record
 
     def _run_assessment(self, patient_id: str, features: Dict[str, Any]) -> Dict[str, Any]:
-        """Runs the SeverityAgent or calibrated analytical evaluator."""
-        assessment_dict = None
-        if self.agent is not None:
-            try:
-                assessment = self.agent.full_assessment(
-                    patient_features=features,
-                    patient_id=patient_id,
-                    enable_uncertainty=False,
-                    enable_recommendations=False,
-                    enable_trends=False,
-                    enable_audit=False,
-                )
-                assessment_dict = assessment.to_dict()
-            except Exception as e:
-                logger.warning(f"[PredictionScheduler] Agent full_assessment failed: {e}. Using calibrated fallback.")
+        """The agent's own output, unchanged.
 
-        calibrated = self._calibrated_evaluation(features)
-        if assessment_dict is None:
-            return calibrated
-
-        probs = assessment_dict.get("probabilities", {})
-        raw_det = float(probs.get("deterioration_risk", probs.get("p_deterioration", 0.0)))
-        raw_mort = float(probs.get("mortality_risk", probs.get("p_mortality", 0.0)))
-        raw_sev = float(probs.get("severe_risk", probs.get("p_severe", 0.0)))
-
-        cal_det = calibrated["probabilities"]["deterioration_risk"]
-        cal_mort = calibrated["probabilities"]["mortality_risk"]
-        cal_sev = calibrated["probabilities"]["severe_risk"]
-
-        # Dynamically escalate risk when clinical shock / organ failure markers are present
-        det_val = round(max(raw_det, cal_det), 4)
-        mort_val = round(max(raw_mort, cal_mort), 4)
-        sev_val = round(max(raw_sev, cal_sev), 4)
-
-        assessment_dict["probabilities"] = {
-            "mortality_risk": mort_val,
-            "deterioration_risk": det_val,
-            "severe_risk": sev_val,
-            "p_mortality": mort_val,
-            "p_deterioration": det_val,
-            "p_severe": sev_val,
-        }
-        return assessment_dict
-
-    def _calibrated_evaluation(self, f: Dict[str, Any]) -> Dict[str, Any]:
-        """High-fidelity clinical scoring function matching eICU ICU Guard dynamics."""
-        map_val = f.get("systemicmean_mean", f.get("systemicmean", 75.0))
-        hr_val = f.get("heartrate_mean", f.get("heartrate", 85.0))
-        lactate_val = f.get("lactate_max", f.get("lactate", 1.2))
-        fio2_val = f.get("fio2_mean", f.get("fio2", 21.0))
-        norepi_val = f.get("norepinephrine_max", f.get("norepinephrine", 0.0))
-        cr_val = f.get("creatinine_max", f.get("creatinine", 0.9))
-
-        # Deterioration risk components
-        base_det = 0.12
-        if map_val < 65.0:
-            base_det += min(0.35, (65.0 - map_val) * 0.02)
-        if lactate_val > 2.0:
-            base_det += min(0.35, (lactate_val - 2.0) * 0.08)
-        if hr_val > 100.0:
-            base_det += min(0.15, (hr_val - 100.0) * 0.005)
-        if norepi_val > 0.0:
-            base_det += min(0.25, norepi_val * 0.5)
-        if cr_val > 1.5:
-            base_det += min(0.15, (cr_val - 1.5) * 0.08)
-
-        det_risk = round(max(0.05, min(0.96, base_det)), 3)
-        mort_risk = round(max(0.04, min(0.85, det_risk * 0.65)), 3)
-        sev_risk = round(max(0.06, min(0.92, det_risk * 0.88)), 3)
-
-        # Tier assignment
-        if det_risk >= 0.70 or lactate_val >= 4.0 or norepi_val >= 0.25:
-            tier = "CRITICAL"
-        elif det_risk >= 0.40 or lactate_val >= 2.5 or map_val < 65.0:
-            tier = "HIGH"
-        elif det_risk >= 0.20 or hr_val > 100.0:
-            tier = "MODERATE"
-        else:
-            tier = "STABLE"
-
-        patterns = []
-        if lactate_val >= 4.0 and map_val < 65.0 and norepi_val > 0.1:
-            patterns.append({
-                "name": "Refractory Septic Shock",
-                "detected": True,
-                "confidence": 0.94,
-                "urgency": "TIER 1 (CRITICAL)",
-                "recommendation": "Urgent vasopressor up-titration and second-line inotrope consideration.",
-            })
-        elif map_val < 65.0 and lactate_val > 2.2:
-            patterns.append({
-                "name": "Progressive Distributive Shock",
-                "detected": True,
-                "confidence": 0.87,
-                "urgency": "TIER 2 (HIGH)",
-                "recommendation": "Fluid responsiveness test and initiate early vasopressor support.",
-            })
-        if cr_val >= 2.0:
-            patterns.append({
-                "name": "Acute Kidney Injury (KDIGO Stage 2/3)",
-                "detected": True,
-                "confidence": 0.89,
-                "urgency": "TIER 2 (HIGH)",
-                "recommendation": "Renal dose adjustment, nephrology consultation, strict fluid balance.",
-            })
-
-        return {
-            "probabilities": {
-                "mortality_risk": mort_risk,
-                "deterioration_risk": det_risk,
-                "severe_risk": sev_risk,
-            },
-            "severity_tier": tier,
-            "overall_score": det_risk * 100.0,
-            "patterns": patterns,
-        }
+        This used to take max(model, hand formula) for every target and
+        leave the tier computed from the model, so the number on screen and
+        the tier beside it came from different places, and the three curves
+        were one curve times constants whenever the formula won. The formula
+        is deleted. If the models cannot run, the step raises: a visible
+        error beats a synthetic number wearing a model's name.
+        """
+        if self.agent is None:
+            raise RuntimeError(
+                "v2 models are not loaded, so there is no prediction to show. "
+                "Run python training/train.py; this page will not invent one.")
+        assessment = self.agent.full_assessment(
+            patient_features=features, patient_id=patient_id,
+            enable_uncertainty=False, enable_recommendations=False,
+            enable_trends=False, enable_audit=False)
+        d = assessment.to_dict()
+        # Aliases the history/tier layers read, copied from the same values
+        # the tier was computed from. Ineligible targets stay absent.
+        probs = dict(d.get("probabilities", {}))
+        if "p_mortality" in probs:
+            probs["mortality_risk"] = probs["p_mortality"]
+        if "p_deterioration" in probs:
+            probs["deterioration_risk"] = probs["p_deterioration"]
+        d["probabilities"] = probs
+        return d
 
     def _generate_simulated_features(self, sim_time_minutes: float) -> Dict[str, Any]:
         """
         Generates realistic deteriorating ICU trajectory across 10 hours (600 mins):
         - Hours 0-4 (0-240m): Patient STABLE -> MODERATE transition (HR begins rising, BP softens)
-        - Hours 4-8 (240-480m): MODERATE -> HIGH transition (Lactate rises, MAP dips below 65, Vasopressor started)
-        - Hours 8-10 (480-600m): HIGH -> CRITICAL transition (Septic Shock, Lactate > 4.5, high Norepinephrine)
+        - Hours 4-8 (240-480m): MODERATE -> HIGH transition (Lactate rises, MAP dips below 65, an invented pump rate appears)
+        - Hours 8-10 (480-600m): HIGH -> CRITICAL transition (invented low MAP, high lactate and pump rate)
         """
         # Progress ratio [0.0 to 1.0] across 10 hours
         t = min(1.0, max(0.0, sim_time_minutes / 600.0))
@@ -444,17 +356,33 @@ class PredictionScheduler:
         fio2 = 21.0 + (50.0 * escalation)
         peep = 5.0 + (9.0 * escalation)
 
+        # Real cohort column names. The old dict sent systemicmean_mean and
+        # spo2_mean, which exist nowhere in the training data, so the model
+        # never saw the falling blood pressure or oxygen saturation that the
+        # whole scenario is about -- which is why a hand formula had been
+        # bolted underneath it. Pump/ventilator settings stay for display;
+        # the models read the 6-hour support flags, as training did.
+        # Once the invented vasopressor starts, deterioration_24h correctly
+        # stops applying, because "new start" has already happened.
         return {
-            "heartrate_mean": round(hr, 1),
-            "systemicmean_mean": round(map_val, 1),
-            "respiration_mean": round(resp_rate, 1),
-            "spo2_mean": round(spo2, 1),
-            "temperature_mean": round(temp, 1),
-            "lactate_max": round(lactate, 2),
-            "creatinine_max": round(creatinine, 2),
-            "bun_max": round(bun, 1),
-            "wbc_max": round(wbc, 1),
-            "platelets_min": round(platelets, 0),
+            "heartrate_mean": round(hr, 1), "heartrate_max": round(hr + 12, 1),
+            "meanbp_mean": round(map_val, 1), "meanbp_min": round(map_val - 8, 1),
+            "sbp_mean": round(map_val + 32, 1), "sbp_min": round(map_val + 20, 1),
+            "dbp_mean": round(map_val - 14, 1), "dbp_min": round(map_val - 20, 1),
+            "respiration_mean": round(resp_rate, 1), "respiration_max": round(resp_rate + 6, 1),
+            "sao2_mean": round(spo2, 1), "sao2_min": round(spo2 - 4, 1),
+            "temperature_mean": round(temp, 1), "temperature_max": round(temp + 0.4, 1),
+            "lactate_mean": round(lactate, 2), "lactate_max": round(lactate, 2),
+            "lactate_missing": 0,
+            "creatinine_mean": round(creatinine, 2), "creatinine_max": round(creatinine, 2),
+            "creatinine_missing": 0,
+            "bun_mean": round(bun, 1), "bun_max": round(bun, 1), "bun_missing": 0,
+            "wbc_mean": round(wbc, 1), "wbc_max": round(wbc, 1), "wbc_missing": 0,
+            "platelets_mean": round(platelets, 0), "platelets_min": round(platelets, 0),
+            "platelets_missing": 0,
+            "vasopressor_6h": 1 if norepi > 0 else 0,
+            "ventilation_6h": 0,
+            # display only, not model features
             "norepinephrine_max": round(norepi, 3),
             "fio2_mean": round(fio2, 1),
             "peep_mean": round(peep, 1),
@@ -464,9 +392,9 @@ class PredictionScheduler:
         """Pulls out essential vitals and labs for history snapshot."""
         return {
             "hr": features.get("heartrate_mean", 80.0),
-            "map": features.get("systemicmean_mean", 75.0),
+            "map": features.get("meanbp_mean", 75.0),
             "rr": features.get("respiration_mean", 18.0),
-            "spo2": features.get("spo2_mean", 97.0),
+            "spo2": features.get("sao2_mean", 97.0),
             "temp": features.get("temperature_mean", 37.0),
             "lactate": features.get("lactate_max", 1.2),
             "creatinine": features.get("creatinine_max", 0.9),

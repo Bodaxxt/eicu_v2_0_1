@@ -1,15 +1,8 @@
-"""
-ICU Guard v5.0 — LLM Copilot Advisory Package
-=============================================
-Provides adjunctive clinical decision support, peer review, shift handoff, and simulation:
-- config: Secure environment variable management via python-dotenv and key masking.
-- safety: PHI scrubbing, prompt injection defense, and non-autonomous watermarking.
-- client: Multi-backend LLM client suite (OpenAI, Azure, Gemini, Ollama, AutoClient) with Pure Python fallback.
-- audit: Secure logging without exposing API keys or PHI.
-- reviewer: Second-opinion clinical review and blind-spot detection.
-- chat: Bedside conversational interface with multi-turn support.
-- sbar: Standardized clinical shift handoff generator.
-- what_if: Counterfactual intervention simulator.
+"""Optional language-model layer, off without a key and barred from treatment.
+
+It explains flags and limits. It gives no dose, drug choice, diagnosis or
+treatment-effect estimate, and the output filter withholds a response that
+tries. Identifier scrubbing reduces exposure; it is not a privacy guarantee.
 """
 
 from severity_agent.llm_copilot.config import (

@@ -1,8 +1,8 @@
-"""
-device_status.py — Real-Time Medical Device Status Panel
-=========================================================
-Monitors connectivity, data rate, message volume, and operational health
-across all 5 bedside ICU device modalities in real time.
+"""Device types represented by sample messages. None is connected.
+
+Brand names are the sending applications written into the synthetic HL7
+samples, not equipment this project has ever talked to, and the cadences are
+assumptions in the simulator rather than observed rates.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ DEVICES_METADATA = [
 
 class DeviceStatusPanel:
     """
-    Renders status cards for all 5 bedside devices.
+    Renders status cards for the five hand-written samples.
     """
 
     def __init__(self, initial_state: Optional[Dict[str, Any]] = None):
@@ -72,57 +72,57 @@ class DeviceStatusPanel:
     def render(self):
         """Construct the sidebar panel."""
         with ui.column().classes("w-full gap-3"):
-            with ui.row().classes("w-full items-center justify-between pb-2 border-b border-slate-800"):
+            with ui.row().classes("w-full items-center justify-between pb-2 border-b border-teal-100"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("hub", size="20px", color="cyan-4")
-                    ui.label("BEDSIDE DEVICE STATUS").classes("text-xs font-bold text-slate-100 font-mono tracking-wider")
-                ui.badge("5 MODALITIES").props("color=slate-800 text-color=cyan-4 outline").classes("text-[10px] font-mono")
+                    ui.icon("hub", size="20px", color="teal-7")
+                    ui.label("SAMPLE DEVICE TYPES — NOT CONNECTED").classes("text-xs font-bold text-slate-900 font-mono tracking-wider")
+                ui.badge("5 MODALITIES").props("color=teal-1 text-color=teal-7 outline").classes("text-[10px] font-mono")
 
             for dev in DEVICES_METADATA:
                 dev_id = dev["id"]
                 current = self.state.get(dev_id, {
-                    "status": "Active",
+                    "status": "Sample only",
                     "messages": 0,
-                    "last_seen": "Just now",
-                    "latency": "12 ms",
+                    "last_seen": "never connected",
+                    "latency": "—",
                 })
 
                 with ui.card().classes(
-                    "w-full bg-slate-900 border border-slate-800 rounded-xl p-3 shadow-md hover:border-slate-700 transition-all"
+                    "w-full bg-white border border-teal-100 rounded-xl p-3 shadow-md hover:border-teal-100 transition-all"
                 ):
                     with ui.row().classes("w-full items-center justify-between"):
                         with ui.row().classes("items-center gap-2.5"):
                             ui.icon(dev["icon"], size="22px", color=f"{dev['color']}-4")
                             with ui.column().classes("gap-0"):
-                                ui.label(dev["name"]).classes("text-xs font-bold text-slate-100 font-mono")
-                                ui.label(dev["brands"]).classes("text-[10px] text-slate-400 font-mono")
+                                ui.label(dev["name"]).classes("text-xs font-bold text-slate-900 font-mono")
+                                ui.label(dev["brands"]).classes("text-[10px] text-slate-500 font-mono")
 
                         # Connectivity Pill
                         is_active = current.get("status", "Active") == "Active"
                         pill_class = (
-                            "bg-emerald-950 text-emerald-400 border border-emerald-800"
+                            "bg-emerald-50 text-emerald-700 border border-emerald-200"
                             if is_active
-                            else "bg-slate-800 text-slate-400 border border-slate-700"
+                            else "bg-teal-50 text-slate-500 border border-teal-100"
                         )
                         ui.label(current.get("status", "Active")).classes(f"text-[10px] px-2 py-0.5 rounded font-mono font-semibold {pill_class}")
 
                     # Metrics Row
-                    with ui.row().classes("w-full items-center justify-between pt-2 border-t border-slate-850 mt-2 text-[11px] font-mono text-slate-400"):
+                    with ui.row().classes("w-full items-center justify-between pt-2 border-t border-teal-100 mt-2 text-[11px] font-mono text-slate-500"):
                         with ui.row().classes("gap-1 items-center"):
                             ui.label("Msgs:").classes("text-slate-500")
-                            cnt_label = ui.label(str(current.get("messages", 0))).classes("text-slate-200 font-bold")
+                            cnt_label = ui.label(str(current.get("messages", 0))).classes("text-slate-900 font-bold")
 
                         with ui.row().classes("gap-1 items-center"):
-                            ui.label("Rate:").classes("text-slate-500")
-                            ui.label(dev["cadence"]).classes("text-cyan-400")
+                            ui.label("Assumed cadence:").classes("text-slate-500")
+                            ui.label(dev["cadence"]).classes("text-teal-700")
 
                         with ui.row().classes("gap-1 items-center"):
                             ui.label("Protocol:").classes("text-slate-500")
-                            ui.label(dev["protocol"].split("/")[0].strip()).classes("text-slate-400 text-[10px]")
+                            ui.label(dev["protocol"].split("/")[0].strip()).classes("text-slate-500 text-[10px]")
 
                     self.device_elements[dev_id] = {"count_label": cnt_label}
 
-    def update_device(self, dev_id: str, count: int, status: str = "Active"):
+    def update_device(self, dev_id: str, count: int, status: str = "Sample only"):
         """Update metrics for a specific device."""
         if dev_id in self.device_elements:
             lbl = self.device_elements[dev_id].get("count_label")

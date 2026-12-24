@@ -1,14 +1,12 @@
-"""
-ICU Guard v4.2 — Organ System Detectors
-=======================================
-Implements 5 evidence-based physiological organ failure detectors:
-1. RespiratoryDetector     (Berlin ARDS Definition 2012)
-2. HemodynamicDetector     (Shock Index & SSC Perfusion Guidelines)
-3. RenalDetector           (KDIGO 2012 AKI Staging)
-4. NeurologicalDetector    (Glasgow Coma Scale Spectrum)
-5. SepsisDetector          (SIRS Criteria & SSC 2021 Septic Shock)
+"""Rule-based flags over six-hour aggregates.
 
-Each detector evaluates patient variables and outputs an injury grade from 0 (Normal) to 3 (Severe/Failure).
+Eleven rules grade recorded values 0-3, or report insufficient data when
+their inputs are absent. Some thresholds are borrowed from published tables
+(SOFA platelet and bilirubin bands, SIRS criteria, GCS), but none of these
+rules implements a guideline diagnosis: the cohort has no infection source,
+FiO2, PEEP, imaging, baseline creatinine or medication list. Names and
+outputs therefore describe the recorded finding, and every raised flag asks
+for clinician review instead of recommending treatment.
 """
 
 from abc import ABC, abstractmethod
@@ -22,7 +20,7 @@ from severity_agent.config import (
     HEMODYNAMIC_CONFIG,
     RENAL_CONFIG,
     NEUROLOGICAL_CONFIG,
-    SEPSIS_CONFIG,
+    SIRS_LACTATE_CONFIG,
     HEPATIC_CONFIG,
     COAGULATION_CONFIG,
     METABOLIC_CONFIG,
@@ -30,6 +28,7 @@ from severity_agent.config import (
     HEMATOLOGIC_CONFIG,
     NUTRITIONAL_CONFIG
 )
+from severity_agent.clinical_language import system_action
 
 logger = logging.getLogger(__name__)
 
@@ -38,22 +37,32 @@ logger = logging.getLogger(__name__)
 class OrganAssessment:
     """Standardized physiological assessment for a single organ system."""
     organ_name: str
-    grade: int  # 0: Normal, 1: Mild, 2: Moderate, 3: Severe/Failure
+    # 0: Normal, 1: Mild, 2: Moderate, 3: Severe/Failure.
+    # None means NOT ASSESSED. Phase 2 made that a state of its own: the
+    # detectors used to return grade 0 with a reassuring description when
+    # their inputs were absent, so "no lactate, no creatinine, no GCS"
+    # read on screen exactly like a healthy organ.
+    grade: Optional[int]
     description: str
     clinical_evidence: List[str] = field(default_factory=list)
     guideline_reference: str = ""
     missing_indicators: List[str] = field(default_factory=list)
     suggested_action: str = ""
+    status: str = "assessed"  # "assessed" | "insufficient_data"
+
+    def at_least(self, n: int) -> bool:
+        """Evidence of injury at grade >= n. Unknown is not evidence."""
+        return self.grade is not None and self.grade >= n
 
     @property
     def is_compromised(self) -> bool:
         """Indicates whether the organ system shows any non-trivial injury."""
-        return self.grade >= 1
+        return self.at_least(1)
 
     @property
     def is_critical(self) -> bool:
         """Indicates acute severe organ failure."""
-        return self.grade >= 2
+        return self.at_least(2)
 
 
 class BaseOrganDetector(ABC):
@@ -76,6 +85,15 @@ class BaseOrganDetector(ABC):
         """
         pass
 
+    def _insufficient(self, missing: List[str], needed: str) -> OrganAssessment:
+        return OrganAssessment(
+            organ_name=self.name, grade=None, status="insufficient_data",
+            description="Insufficient data — not assessed",
+            clinical_evidence=[f"Cannot assess {self.name.lower()} status: {needed} not recorded "
+                               f"in the observation window. Absence of data is not a normal result."],
+            guideline_reference=self.guideline, missing_indicators=missing,
+            suggested_action="Obtain the missing measurement before relying on this system.")
+
     @staticmethod
     def _get_val(vitals: Dict[str, Any], *keys: str) -> Optional[float]:
         """Safely extract the first available numeric value from multiple possible keys."""
@@ -92,12 +110,11 @@ class BaseOrganDetector(ABC):
 
 class RespiratoryDetector(BaseOrganDetector):
     """
-    Evaluates pulmonary oxygenation, ventilation reserve, and ARDS criteria.
-    Guideline: Berlin Definition for ARDS (2012) & Hypoxemia Protocols.
+    Evaluates pulmonary oxygenation, ventilation reserve, and oxygenation criteria.
     """
 
     def __init__(self):
-        super().__init__(name="Respiratory", guideline="Berlin ARDS Definition 2012")
+        super().__init__(name="Respiratory", guideline="SaO2/PaO2/respiratory-rate thresholds; no FiO2, PEEP or imaging")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -107,9 +124,13 @@ class RespiratoryDetector(BaseOrganDetector):
         # Retrieve relevant features
         sao2 = self._get_val(vitals, 'sao2_min', 'sao2_mean', 'sao2', 'o2sat')
         pao2 = self._get_val(vitals, 'pao2_min', 'pao2_mean', 'pao2')
-        rr = self._get_val(vitals, 'resprate_max', 'respiration_rate', 'resprate_mean', 'resprate', 'resprate_min')
-        rr_min = self._get_val(vitals, 'resprate_min')
-        o2_reserve = self._get_val(vitals, 'o2_reserve')
+        # Cohort names first (respiration_*); resprate_* stays as a fallback
+        # for hand-written dicts. o2_reserve is deliberately not read: in the
+        # CSV it is sao2_mean - sao2_min, so a small value means stable
+        # oxygenation, and the old "< 20 = depleted reserve" rule graded
+        # 1,544 of 1,629 patients as moderate respiratory failure.
+        rr = self._get_val(vitals, 'respiration_max', 'resprate_max', 'respiration_mean', 'resprate_mean')
+        rr_min = self._get_val(vitals, 'respiration_min', 'resprate_min')
 
         if sao2 is None:
             missing.append("sao2")
@@ -117,6 +138,8 @@ class RespiratoryDetector(BaseOrganDetector):
             missing.append("pao2")
         if rr is None and rr_min is None:
             missing.append("respiration_rate")
+        if sao2 is None and pao2 is None and rr is None and rr_min is None:
+            return self._insufficient(missing, "SaO2, PaO2 and respiratory rate")
 
         cfg = RESPIRATORY_CONFIG
 
@@ -136,20 +159,17 @@ class RespiratoryDetector(BaseOrganDetector):
                 val = rr_min if rr_min is not None and rr_min < cfg['rr_low_grade3'] else rr
                 evidence.append(f"Respiratory exhaustion / bradypnea (RR {val:.1f} < {cfg['rr_low_grade3']})")
 
-        # Grade 2: Moderate ARDS / significant oxygenation deficit
+        # Grade 2: significant recorded hypoxemia (not ARDS; no FiO2/PEEP/imaging)
         elif (sao2 is not None and sao2 < cfg['sao2_grade2']) or \
              (pao2 is not None and pao2 < cfg['pao2_grade2']) or \
-             (rr is not None and rr >= cfg['rr_high_grade2']) or \
-             (o2_reserve is not None and o2_reserve < cfg['o2_reserve_low']):
+             (rr is not None and rr >= cfg['rr_high_grade2']):
             grade = 2
             if sao2 is not None and sao2 < cfg['sao2_grade2']:
                 evidence.append(f"Moderate hypoxemia (SaO2 {sao2:.1f}% < {cfg['sao2_grade2']}%)")
             if pao2 is not None and pao2 < cfg['pao2_grade2']:
-                evidence.append(f"Moderate hypoxemic ARDS (PaO2 {pao2:.1f} mmHg < {cfg['pao2_grade2']} mmHg)")
+                evidence.append(f"Moderate hypoxemia by PaO2 (PaO2 {pao2:.1f} mmHg < {cfg['pao2_grade2']} mmHg)")
             if rr is not None and rr >= cfg['rr_high_grade2']:
                 evidence.append(f"Marked tachypnea (RR {rr:.1f} >= {cfg['rr_high_grade2']})")
-            if o2_reserve is not None and o2_reserve < cfg['o2_reserve_low']:
-                evidence.append(f"Severely depleted physiological O2 reserve ({o2_reserve:.1f} < {cfg['o2_reserve_low']})")
 
         # Grade 1: Mild hypoxemia or mild tachypnea
         elif (sao2 is not None and sao2 < cfg['sao2_grade1']) or \
@@ -166,10 +186,10 @@ class RespiratoryDetector(BaseOrganDetector):
             evidence.append("Adequate oxygenation and respiratory mechanics within normal range.")
 
         descriptions = {
-            0: "Normal Pulmonary Function",
+            0: "No respiratory flag on recorded values",
             1: "Mild Respiratory Compromise / Hypoxemia",
-            2: "Moderate Respiratory Failure / Acute Lung Injury",
-            3: "Severe Hypoxemic Respiratory Failure (Impending Arrest / ARDS Stage 3)"
+            2: "Moderate hypoxemia and/or tachypnea",
+            3: "Severe hypoxemia and/or abnormal respiratory rate"
         }
 
         return OrganAssessment(
@@ -178,18 +198,18 @@ class RespiratoryDetector(BaseOrganDetector):
             description=descriptions[grade],
             clinical_evidence=evidence,
             guideline_reference=self.guideline,
-            missing_indicators=missing
+            missing_indicators=missing,
+            suggested_action=system_action(self.name, grade)
         )
 
 
 class HemodynamicDetector(BaseOrganDetector):
     """
     Evaluates systemic perfusion pressure, vasomotor stability, and shock states.
-    Guideline: Surviving Sepsis Campaign (SSC 2021) & Shock Index Protocols.
     """
 
     def __init__(self):
-        super().__init__(name="Hemodynamic", guideline="SSC 2021 & Shock Index Protocols")
+        super().__init__(name="Hemodynamic", guideline="Blood-pressure, heart-rate and shock-index thresholds")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -200,7 +220,8 @@ class HemodynamicDetector(BaseOrganDetector):
         sbp = self._get_val(vitals, 'sbp_min', 'sbp_mean', 'systolicbp', 'sbp')
         sbp_max = self._get_val(vitals, 'sbp_max', 'systolicbp_max')
         hr = self._get_val(vitals, 'heartrate_max', 'heartrate_mean', 'heartrate')
-        si = self._get_val(vitals, 'shock_index_max', 'shock_index')
+        si = self._get_val(vitals, 'shock_index', 'shock_index_max')
+        vasopressor = self._get_val(vitals, 'vasopressor_6h')
 
         # Fallback calculation of Shock Index if missing
         if si is None and hr is not None and sbp is not None and sbp > 0:
@@ -212,6 +233,8 @@ class HemodynamicDetector(BaseOrganDetector):
             missing.append("sbp")
         if hr is None:
             missing.append("heartrate")
+        if map_val is None and sbp is None and sbp_max is None and hr is None:
+            return self._insufficient(missing, "blood pressure and heart rate")
 
         cfg = HEMODYNAMIC_CONFIG
 
@@ -219,7 +242,8 @@ class HemodynamicDetector(BaseOrganDetector):
         if (map_val is not None and map_val < cfg['map_grade3']) or \
            (sbp is not None and sbp < cfg['sbp_grade3']) or \
            (si is not None and si > cfg['shock_index_grade3']) or \
-           (hr is not None and (hr >= cfg['hr_high_grade3'] or hr < cfg['hr_low_grade3'])):
+           (vasopressor == 1 and map_val is not None and map_val < cfg['map_grade2']) or \
+           (hr is not None and hr < cfg['hr_low_grade3']):
             grade = 3
             if map_val is not None and map_val < cfg['map_grade3']:
                 evidence.append(f"Profound hypotension (MAP {map_val:.1f} mmHg < {cfg['map_grade3']} mmHg)")
@@ -227,8 +251,8 @@ class HemodynamicDetector(BaseOrganDetector):
                 evidence.append(f"Refractory hypotension (SBP {sbp:.1f} mmHg < {cfg['sbp_grade3']} mmHg)")
             if si is not None and si > cfg['shock_index_grade3']:
                 evidence.append(f"Critical shock index (SI {si:.2f} > {cfg['shock_index_grade3']})")
-            if hr is not None and hr >= cfg['hr_high_grade3']:
-                evidence.append(f"Extreme compensatory tachycardia (HR {hr:.1f} >= {cfg['hr_high_grade3']} bpm)")
+            if vasopressor == 1 and map_val is not None and map_val < cfg['map_grade2']:
+                evidence.append(f"Hypotension despite vasopressor support (MAP {map_val:.1f} mmHg on vasopressors; SOFA cardiovascular bands)")
             if hr is not None and hr < cfg['hr_low_grade3']:
                 evidence.append(f"Severe bradycardia / impending asystole (HR {hr:.1f} < {cfg['hr_low_grade3']} bpm)")
 
@@ -237,16 +261,19 @@ class HemodynamicDetector(BaseOrganDetector):
              (sbp is not None and sbp < cfg['sbp_grade2']) or \
              (si is not None and si > cfg['shock_index_grade2']) or \
              (hr is not None and hr >= cfg['hr_high_grade2']) or \
-             (sbp_max is not None and sbp_max >= 180.0):
+             (vasopressor == 1) or \
+             (sbp_max is not None and sbp_max >= cfg['sbp_severe_hypertension_grade2']):
             grade = 2
-            if sbp_max is not None and sbp_max >= 180.0:
-                evidence.append(f"Hypertensive crisis / severe afterload elevation (SBP {sbp_max:.1f} >= 180 mmHg)")
+            if sbp_max is not None and sbp_max >= cfg['sbp_severe_hypertension_grade2']:
+                evidence.append(f"Extreme hypertension (SBP {sbp_max:.1f} >= {cfg['sbp_severe_hypertension_grade2']} mmHg)")
+            if vasopressor == 1:
+                evidence.append("Receiving vasopressor support in the observation window (SOFA cardiovascular >= 2)")
             if map_val is not None and map_val < cfg['map_grade2']:
-                evidence.append(f"Unmet SSC MAP perfusion target (MAP {map_val:.1f} mmHg < {cfg['map_grade2']} mmHg)")
+                evidence.append(f"MAP below 65 mmHg (MAP {map_val:.1f} mmHg < {cfg['map_grade2']} mmHg)")
             if sbp is not None and sbp < cfg['sbp_grade2']:
                 evidence.append(f"Hypotension (SBP {sbp:.1f} mmHg < {cfg['sbp_grade2']} mmHg)")
             if si is not None and si > cfg['shock_index_grade2']:
-                evidence.append(f"Uncompensated shock index (SI {si:.2f} > {cfg['shock_index_grade2']})")
+                evidence.append(f"Elevated shock index (SI {si:.2f} > {cfg['shock_index_grade2']})")
             if hr is not None and hr >= cfg['hr_high_grade2']:
                 evidence.append(f"Marked tachycardia (HR {hr:.1f} >= {cfg['hr_high_grade2']} bpm)")
 
@@ -254,6 +281,7 @@ class HemodynamicDetector(BaseOrganDetector):
         elif (map_val is not None and map_val < cfg['map_grade1']) or \
              (sbp is not None and sbp < cfg['sbp_grade1']) or \
              (si is not None and si > cfg['shock_index_grade1']) or \
+             (sbp_max is not None and sbp_max >= cfg['sbp_severe_hypertension_grade1']) or \
              (hr is not None and hr >= cfg['hr_high_grade1']):
             grade = 1
             if map_val is not None and map_val < cfg['map_grade1']:
@@ -261,17 +289,25 @@ class HemodynamicDetector(BaseOrganDetector):
             if sbp is not None and sbp < cfg['sbp_grade1']:
                 evidence.append(f"Borderline SBP ({sbp:.1f} mmHg < {cfg['sbp_grade1']} mmHg)")
             if si is not None and si > cfg['shock_index_grade1']:
-                evidence.append(f"Compensated shock index (SI {si:.2f} > {cfg['shock_index_grade1']})")
+                evidence.append(f"Borderline shock index (SI {si:.2f} > {cfg['shock_index_grade1']})")
             if hr is not None and hr >= cfg['hr_high_grade1']:
                 evidence.append(f"Mild tachycardia (HR {hr:.1f} >= {cfg['hr_high_grade1']} bpm)")
+            if sbp_max is not None and sbp_max >= cfg['sbp_severe_hypertension_grade1']:
+                # DECISION NEEDED (Abdallah / clinical supervisor): severe
+                # hypertension without end-organ evidence is hypertensive
+                # urgency, not cardiovascular failure (ACC/AHA 2017; SOFA
+                # does not score hypertension at all), so it flags at grade 1
+                # instead of the old grade 2. Confirm whether it should move
+                # the triage tier on its own.
+                evidence.append(f"Severe hypertension without recorded end-organ damage (SBP {sbp_max:.1f} >= {cfg['sbp_severe_hypertension_grade1']} mmHg; flag for review, not organ failure)")
         else:
             evidence.append("Hemodynamics stable; perfusion pressure within target clinical range.")
 
         descriptions = {
-            0: "Normal Hemodynamics / Adequate Perfusion",
-            1: "Borderline Perfusion / Compensated Shock",
-            2: "Uncompensated Shock / Moderate Hypotension",
-            3: "Severe Shock / Cardiovascular Collapse (Vasoactive Agent Dependency)"
+            0: "No hemodynamic flag on recorded values",
+            1: "Borderline blood pressure and/or heart rate",
+            2: "Hypotension, vasopressor support, or marked tachycardia",
+            3: "Severe hypotension and/or extreme heart rate"
         }
 
         return OrganAssessment(
@@ -280,18 +316,18 @@ class HemodynamicDetector(BaseOrganDetector):
             description=descriptions[grade],
             clinical_evidence=evidence,
             guideline_reference=self.guideline,
-            missing_indicators=missing
+            missing_indicators=missing,
+            suggested_action=system_action(self.name, grade)
         )
 
 
 class RenalDetector(BaseOrganDetector):
     """
     Evaluates acute kidney injury and nitrogenous waste accumulation.
-    Guideline: KDIGO Clinical Practice Guideline for AKI (2012).
     """
 
     def __init__(self):
-        super().__init__(name="Renal", guideline="KDIGO AKI Guideline 2012")
+        super().__init__(name="Renal", guideline="SOFA-style creatinine bands and six-hour urine; no baseline")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -307,52 +343,59 @@ class RenalDetector(BaseOrganDetector):
             missing.append("creatinine")
         if bun is None:
             missing.append("bun")
+        if urine_rate is None:
+            missing.append("urine_output")
+        if cr is None and bun is None and urine_rate is None:
+            return self._insufficient(missing, "creatinine, BUN and recorded urine output")
+        # Urine grading is capped on purpose. KDIGO needs <0.5 mL/kg/h for
+        # 6-12 h for stage 1, >=12 h for stage 2, and <0.3 for >=24 h or
+        # anuria >=12 h for stage 3. This cohort observes six hours, so a
+        # urine rate alone cannot carry stage 3 however low it looks, and
+        # BUN alone is not renal failure either (GI bleeding, steroids,
+        # catabolism). Creatinine keeps the SOFA renal bands.
+        # DECISION NEEDED: a *recorded* 0 mL over six hours grades 2 here.
 
         cfg = RENAL_CONFIG
 
-        # Grade 3: KDIGO Stage 3 / Severe renal failure / Anuria
-        if (cr is not None and cr >= cfg['cr_grade3']) or \
-           (bun is not None and bun >= cfg['bun_grade3']) or \
-           (urine_rate is not None and urine_rate <= cfg['urine_rate_grade3']):
+        # Grade 3: high recorded creatinine band (not a KDIGO stage; no baseline)
+        if (cr is not None and cr >= cfg['cr_grade3']):
             grade = 3
             if cr is not None and cr >= cfg['cr_grade3']:
-                evidence.append(f"KDIGO Stage 3 AKI (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade3']} mg/dL)")
+                evidence.append(f"Creatinine in the highest SOFA-style band (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade3']} mg/dL)")
             if bun is not None and bun >= cfg['bun_grade3']:
-                evidence.append(f"Severe uremic toxicity (BUN {bun:.1f} mg/dL >= {cfg['bun_grade3']} mg/dL)")
-            if urine_rate is not None and urine_rate <= cfg['urine_rate_grade3']:
-                evidence.append(f"Severe oliguria / anuria (Urine rate {urine_rate:.2f} ml/kg/h <= {cfg['urine_rate_grade3']})")
+                evidence.append(f"Severe azotemia (BUN {bun:.1f} mg/dL >= {cfg['bun_grade3']} mg/dL)")
 
-        # Grade 2: KDIGO Stage 2 / Moderate renal dysfunction / Oliguria
+        # Grade 2: raised recorded creatinine band
         elif (cr is not None and cr >= cfg['cr_grade2']) or \
              (bun is not None and bun >= cfg['bun_grade2']) or \
-             (urine_rate is not None and urine_rate <= cfg['urine_rate_grade2']):
+             (urine_rate is not None and urine_rate == 0):
             grade = 2
             if cr is not None and cr >= cfg['cr_grade2']:
-                evidence.append(f"KDIGO Stage 2 AKI (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade2']} mg/dL)")
+                evidence.append(f"Creatinine in a high SOFA-style band (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade2']} mg/dL)")
             if bun is not None and bun >= cfg['bun_grade2']:
                 evidence.append(f"Azotemia (BUN {bun:.1f} mg/dL >= {cfg['bun_grade2']} mg/dL)")
-            if urine_rate is not None and urine_rate <= cfg['urine_rate_grade2']:
-                evidence.append(f"Oliguria (Urine rate {urine_rate:.2f} ml/kg/h <= {cfg['urine_rate_grade2']})")
+            if urine_rate is not None and urine_rate == 0:
+                evidence.append("No urine output recorded over six hours (recorded 0 mL, not a missing chart; anuria staging would need >=12 h)")
 
-        # Grade 1: KDIGO Stage 1 / Early renal stress
+        # Grade 1: mild creatinine elevation or low recorded urine
         elif (cr is not None and cr >= cfg['cr_grade1']) or \
              (bun is not None and bun >= cfg['bun_grade1']) or \
              (urine_rate is not None and urine_rate <= cfg['urine_rate_grade1']):
             grade = 1
             if cr is not None and cr >= cfg['cr_grade1']:
-                evidence.append(f"KDIGO Stage 1 AKI (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade1']} mg/dL)")
+                evidence.append(f"Raised creatinine (Creatinine {cr:.2f} mg/dL >= {cfg['cr_grade1']} mg/dL)")
             if bun is not None and bun >= cfg['bun_grade1']:
                 evidence.append(f"Mild azotemia (BUN {bun:.1f} mg/dL >= {cfg['bun_grade1']} mg/dL)")
             if urine_rate is not None and urine_rate <= cfg['urine_rate_grade1']:
-                evidence.append(f"Low urine output (Urine rate {urine_rate:.2f} ml/kg/h <= {cfg['urine_rate_grade1']})")
+                evidence.append(f"Oliguria over the six-hour window (Urine rate {urine_rate:.2f} ml/kg/h <= {cfg['urine_rate_grade1']}; the only urine criterion six hours can support)")
         else:
             evidence.append("Renal clearance markers within acceptable baseline.")
 
         descriptions = {
-            0: "Normal Renal Function",
-            1: "KDIGO Stage 1 AKI / Mild Renal Impairment",
-            2: "KDIGO Stage 2 AKI / Moderate Renal Failure",
-            3: "KDIGO Stage 3 AKI / Severe Acute Kidney Injury (Dialysis Risk)"
+            0: "No renal flag on recorded values",
+            1: "Mild renal dysfunction flag",
+            2: "Moderate renal dysfunction flag",
+            3: "Severe renal dysfunction flag"
         }
 
         return OrganAssessment(
@@ -361,18 +404,18 @@ class RenalDetector(BaseOrganDetector):
             description=descriptions[grade],
             clinical_evidence=evidence,
             guideline_reference=self.guideline,
-            missing_indicators=missing
+            missing_indicators=missing,
+            suggested_action=system_action(self.name, grade)
         )
 
 
 class NeurologicalDetector(BaseOrganDetector):
     """
     Evaluates level of consciousness and airway protective reflex competency.
-    Guideline: Glasgow Coma Scale (GCS) Clinical Triage.
     """
 
     def __init__(self):
-        super().__init__(name="Neurological", guideline="Glasgow Coma Scale Triage")
+        super().__init__(name="Neurological", guideline="Glasgow Coma Scale value only")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -383,40 +426,32 @@ class NeurologicalDetector(BaseOrganDetector):
 
         if gcs is None:
             missing.append("gcs")
-            evidence.append("GCS not documented in recent observation window.")
-            return OrganAssessment(
-                organ_name=self.name,
-                grade=0,
-                description="Neurological Status Not Documented (Presumed Baseline)",
-                clinical_evidence=evidence,
-                guideline_reference=self.guideline,
-                missing_indicators=missing
-            )
+            return self._insufficient(missing, "GCS")
 
         cfg = NEUROLOGICAL_CONFIG
 
         # Grade 3: GCS <= 8 (Severe coma / loss of airway reflexes)
         if gcs <= cfg['gcs_grade3']:
             grade = 3
-            evidence.append(f"Severe coma / depressed consciousness (GCS {gcs:.0f} <= {cfg['gcs_grade3']:.0f}); Airway compromised.")
+            evidence.append(f"Low recorded GCS (GCS {gcs:.0f} <= {cfg['gcs_grade3']:.0f}); Airway and sedation status are not recorded here.")
 
         # Grade 2: GCS 9 - 12 (Moderate impairment / obtundation)
         elif gcs <= cfg['gcs_grade2']:
             grade = 2
-            evidence.append(f"Moderate neurological impairment / stupor (GCS {gcs:.0f} <= {cfg['gcs_grade2']:.0f})")
+            evidence.append(f"Reduced recorded GCS (GCS {gcs:.0f} <= {cfg['gcs_grade2']:.0f})")
 
         # Grade 1: GCS 13 - 14 (Mild confusion / encephalopathy)
         elif gcs <= cfg['gcs_grade1']:
             grade = 1
-            evidence.append(f"Mild encephalopathy or sedation (GCS {gcs:.0f} <= {cfg['gcs_grade1']:.0f})")
+            evidence.append(f"Slightly reduced recorded GCS (sedation not recorded) (GCS {gcs:.0f} <= {cfg['gcs_grade1']:.0f})")
         else:
             evidence.append(f"Fully conscious / intact airway reflexes (GCS {gcs:.0f})")
 
         descriptions = {
-            0: "Alert / Fully Conscious (GCS 15)",
-            1: "Mild Encephalopathy / Lethargy (GCS 13-14)",
-            2: "Moderate Neurological Impairment / Stupor (GCS 9-12)",
-            3: "Severe Coma / Loss of Airway Protection (GCS <= 8)"
+            0: "GCS 15 recorded",
+            1: "GCS 13-14 recorded",
+            2: "GCS 9-12 recorded",
+            3: "GCS <= 8 recorded (airway status unknown)"
         }
 
         return OrganAssessment(
@@ -425,43 +460,47 @@ class NeurologicalDetector(BaseOrganDetector):
             description=descriptions[grade],
             clinical_evidence=evidence,
             guideline_reference=self.guideline,
-            missing_indicators=missing
+            missing_indicators=missing,
+            suggested_action=system_action(self.name, grade)
         )
 
 
-class SepsisDetector(BaseOrganDetector):
+class SirsLactateScreen(BaseOrganDetector):
     """
     Evaluates Systemic Inflammatory Response Syndrome (SIRS) and septic metabolic stress.
-    Guideline: Surviving Sepsis Campaign (SSC 2021) & Consensus SIRS Criteria.
     """
 
     def __init__(self):
-        super().__init__(name="Sepsis", guideline="SSC 2021 & ACCP/SCCM SIRS Criteria")
+        super().__init__(name="SIRS/Lactate Screen", guideline="SIRS criteria plus lactate; no infection data")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
         missing: List[str] = []
         grade = 0
 
-        temp = self._get_val(vitals, 'temperature_max', 'temperature_min', 'temperature_mean', 'temperature')
+        # Both ends matter: taking temperature_max first hid hypothermia,
+        # and wbc_max alone hid leukopenia.
+        temp_max = self._get_val(vitals, 'temperature_max', 'temperature_mean', 'temperature')
+        temp_min = self._get_val(vitals, 'temperature_min', 'temperature_mean', 'temperature')
         hr = self._get_val(vitals, 'heartrate_max', 'heartrate_mean', 'heartrate')
-        rr = self._get_val(vitals, 'resprate_max', 'respiration_rate', 'resprate_mean', 'resprate')
-        wbc = self._get_val(vitals, 'wbc_max', 'wbc_mean', 'wbc')
+        rr = self._get_val(vitals, 'respiration_max', 'resprate_max', 'respiration_mean', 'resprate_mean')
+        wbc_max = self._get_val(vitals, 'wbc_max', 'wbc_mean', 'wbc')
+        wbc_min = self._get_val(vitals, 'wbc_min', 'wbc_mean', 'wbc')
         lactate = self._get_val(vitals, 'lactate_max', 'lactate_mean', 'lactate')
 
-        cfg = SEPSIS_CONFIG
+        cfg = SIRS_LACTATE_CONFIG
 
         # Count SIRS criteria fulfilled
         sirs_count = 0
         sirs_details = []
 
-        if temp is not None:
-            if temp > cfg['temp_high']:
+        if temp_max is not None or temp_min is not None:
+            if temp_max is not None and temp_max > cfg['temp_high']:
                 sirs_count += 1
-                sirs_details.append(f"Fever ({temp:.1f} °C > {cfg['temp_high']} °C)")
-            elif temp < cfg['temp_low']:
+                sirs_details.append(f"Fever ({temp_max:.1f} °C > {cfg['temp_high']} °C)")
+            elif temp_min is not None and temp_min < cfg['temp_low']:
                 sirs_count += 1
-                sirs_details.append(f"Hypothermia ({temp:.1f} °C < {cfg['temp_low']} °C)")
+                sirs_details.append(f"Hypothermia ({temp_min:.1f} °C < {cfg['temp_low']} °C)")
         else:
             missing.append("temperature")
 
@@ -479,25 +518,30 @@ class SepsisDetector(BaseOrganDetector):
         else:
             missing.append("respiration_rate")
 
-        if wbc is not None:
-            if wbc > cfg['wbc_high']:
+        if wbc_max is not None or wbc_min is not None:
+            if wbc_max is not None and wbc_max > cfg['wbc_high']:
                 sirs_count += 1
-                sirs_details.append(f"Leukocytosis ({wbc:.1f} > {cfg['wbc_high']} x10^9/L)")
-            elif wbc < cfg['wbc_low']:
+                sirs_details.append(f"Leukocytosis ({wbc_max:.1f} > {cfg['wbc_high']} x10^9/L)")
+            elif wbc_min is not None and wbc_min < cfg['wbc_low']:
                 sirs_count += 1
-                sirs_details.append(f"Leukopenia ({wbc:.1f} < {cfg['wbc_low']} x10^9/L)")
+                sirs_details.append(f"Leukopenia ({wbc_min:.1f} < {cfg['wbc_low']} x10^9/L)")
         else:
             missing.append("wbc")
 
         if lactate is None:
             missing.append("lactate")
+        observable = sum(x is not None for x in
+                         (temp_max if temp_max is not None else temp_min, hr, rr,
+                          wbc_max if wbc_max is not None else wbc_min))
+        if observable < 2 and lactate is None:
+            return self._insufficient(missing, "at least two SIRS components or a lactate")
 
         # Grading logic based on SIRS burden and tissue hypoperfusion (lactate)
-        # Grade 3: Septic Shock threshold / Severe cellular dysoxia
+        # Grade 3: hypotension with hyperlactatemia threshold / Severe cellular dysoxia
         if (lactate is not None and lactate >= cfg['lactate_grade3']) or \
            (sirs_count >= 2 and lactate is not None and lactate >= cfg['lactate_grade2']):
             grade = 3
-            evidence.append(f"Severe septic dysoxia (Lactate {lactate:.1f} mmol/L)")
+            evidence.append(f"High lactate (Lactate {lactate:.1f} mmol/L)")
             evidence.extend(sirs_details)
 
         # Grade 2: Sepsis with suspected organ hypoperfusion
@@ -506,7 +550,7 @@ class SepsisDetector(BaseOrganDetector):
              (sirs_count >= 3):
             grade = 2
             if lactate is not None and lactate >= cfg['lactate_grade1']:
-                evidence.append(f"Hyperlactatemia / hypoperfusion (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade1']})")
+                evidence.append(f"Raised lactate (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade1']})")
             evidence.extend(sirs_details)
 
         # Grade 1: SIRS Positive (2+ criteria) without severe hyperlactatemia
@@ -521,17 +565,17 @@ class SepsisDetector(BaseOrganDetector):
             evidence.append("No active systemic inflammatory response syndrome (SIRS criteria < 2).")
 
         descriptions = {
-            0: "No Systemic Inflammatory Response",
-            1: "Systemic Inflammatory Response Syndrome (SIRS)",
-            2: "Sepsis with Hypoperfusion Marker / High SIRS Burden",
-            3: "Severe Septic Dysoxia / Impending Septic Shock"
+            0: "SIRS/lactate screen negative on available data",
+            1: "SIRS criteria met and/or mildly raised lactate",
+            2: "High SIRS burden and/or raised lactate (infection unknown)",
+            3: "High lactate with or without SIRS criteria (cause unknown)"
         }
 
         actions = {
-            0: "Routine clinical and infection surveillance.",
-            1: "Draw blood cultures x2, check lactate, monitor temperature and vital signs q2h.",
-            2: "Initiate Surviving Sepsis Hour-1 bundle: IV broad-spectrum antibiotics, 30 mL/kg crystalloids, serial lactate.",
-            3: "Immediate septic resuscitation: central venous access, norepinephrine infusion target MAP >= 65, ICU consult."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -548,11 +592,10 @@ class SepsisDetector(BaseOrganDetector):
 class HepaticDetector(BaseOrganDetector):
     """
     Evaluates acute liver injury, cholestasis, and impaired hepatic protein synthesis.
-    Guideline: SOFA Liver Component & Child-Pugh / EASL Critical Care Hepatology.
     """
 
     def __init__(self):
-        super().__init__(name="Hepatic", guideline="SOFA Liver Component & Child-Pugh / EASL")
+        super().__init__(name="Hepatic", guideline="SOFA bilirubin bands; bilirubin absent in this cohort")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -566,19 +609,26 @@ class HepaticDetector(BaseOrganDetector):
             missing.append("bilirubin")
         if inr is None:
             missing.append("inr")
+        if bili is None:
+            # SOFA grades the liver on bilirubin alone, and INR rises with
+            # warfarin and vitamin K deficiency as readily as with liver
+            # failure. The cohort has no bilirubin column at all, so the
+            # honest answer here is "not assessed", every time, rather than
+            # grading a liver from an anticoagulation test.
+            return self._insufficient(missing, "bilirubin (INR alone does not grade the liver)")
 
         cfg = HEPATIC_CONFIG
 
         # Grade 3: Severe hepatic failure / SOFA Liver Grade 3-4 / Fulminant coagulopathy
-        if (bili is not None and bili >= cfg['bili_grade3']) or (inr is not None and inr >= cfg['inr_grade3']):
+        if (bili is not None and bili >= cfg['bili_grade3']):
             grade = 3
             if bili is not None and bili >= cfg['bili_grade3']:
                 evidence.append(f"Severe hyperbilirubinemia (Bilirubin {bili:.1f} mg/dL >= {cfg['bili_grade3']} mg/dL; SOFA Liver 3-4)")
             if inr is not None and inr >= cfg['inr_grade3']:
-                evidence.append(f"Severe hepatic synthetic failure (INR {inr:.2f} >= {cfg['inr_grade3']})")
+                evidence.append(f"High INR recorded with bilirubin (INR {inr:.2f} >= {cfg['inr_grade3']})")
 
         # Grade 2: Moderate hepatic dysfunction / SOFA Liver Grade 2
-        elif (bili is not None and bili >= cfg['bili_grade2']) or (inr is not None and inr >= cfg['inr_grade2']):
+        elif (bili is not None and bili >= cfg['bili_grade2']):
             grade = 2
             if bili is not None and bili >= cfg['bili_grade2']:
                 evidence.append(f"Moderate hyperbilirubinemia (Bilirubin {bili:.1f} mg/dL >= {cfg['bili_grade2']} mg/dL; SOFA Liver 2)")
@@ -586,7 +636,7 @@ class HepaticDetector(BaseOrganDetector):
                 evidence.append(f"Impaired synthetic coagulopathy (INR {inr:.2f} >= {cfg['inr_grade2']})")
 
         # Grade 1: Mild liver stress / early jaundice / cholestasis
-        elif (bili is not None and bili >= cfg['bili_grade1']) or (inr is not None and inr >= cfg['inr_grade1']):
+        elif (bili is not None and bili >= cfg['bili_grade1']):
             grade = 1
             if bili is not None and bili >= cfg['bili_grade1']:
                 evidence.append(f"Mild hyperbilirubinemia (Bilirubin {bili:.1f} mg/dL >= {cfg['bili_grade1']} mg/dL)")
@@ -599,14 +649,14 @@ class HepaticDetector(BaseOrganDetector):
             0: "Normal Hepatic Function",
             1: "Mild Hepatic Stress / Cholestasis",
             2: "Moderate Hepatic Dysfunction (SOFA Liver Grade 2)",
-            3: "Severe Hepatic Failure / Decompensation (SOFA Liver Grade 3-4)"
+            3: "High bilirubin band (SOFA liver 3-4 range)"
         }
 
         actions = {
-            0: "Routine clinical surveillance.",
-            1: "Review hepatotoxic medications, monitor liver panel and coagulation daily.",
-            2: "Dose adjust renally/hepatically cleared medications, perform liver ultrasound, screen for infection.",
-            3: "Urgent hepatology consultation, evaluate for acute-on-chronic liver failure, start lactulose/rifaximin if encephalopathic, avoid sedatives."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -623,11 +673,10 @@ class HepaticDetector(BaseOrganDetector):
 class CoagulationDetector(BaseOrganDetector):
     """
     Evaluates platelet consumption, consumptive coagulopathy, and bleeding diathesis.
-    Guideline: ISTH Overt DIC Scoring Guidelines & SOFA Coagulation Criteria.
     """
 
     def __init__(self):
-        super().__init__(name="Coagulation", guideline="ISTH Overt DIC & SOFA Coagulation Criteria")
+        super().__init__(name="Coagulation", guideline="SOFA platelet bands plus INR/PTT; no D-dimer or fibrinogen")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -644,13 +693,17 @@ class CoagulationDetector(BaseOrganDetector):
             missing.append("inr")
         if ptt is None:
             missing.append("ptt")
+        if plt is None and inr is None and ptt is None:
+            return self._insufficient(missing, "platelets, INR and PTT")
 
         cfg = COAGULATION_CONFIG
 
         # Grade 3: Severe thrombocytopenia / critical coagulopathy / spontaneous bleeding risk
-        if (plt is not None and plt < cfg['plt_grade3']) or \
-           (inr is not None and inr >= cfg['inr_grade3']) or \
-           (ptt is not None and ptt >= cfg['ptt_grade3']):
+        # SOFA coagulation is the platelet count. A long PTT usually means
+        # a heparin infusion and a high INR usually means warfarin, and
+        # this data carries no medication list, so neither carries grade 3
+        # on its own.
+        if (plt is not None and plt < cfg['plt_grade3']):
             grade = 3
             if plt is not None and plt < cfg['plt_grade3']:
                 evidence.append(f"Severe thrombocytopenia (Platelets {plt:.0f} < {cfg['plt_grade3']} x10^9/L; SOFA Coag 3)")
@@ -693,10 +746,10 @@ class CoagulationDetector(BaseOrganDetector):
         }
 
         actions = {
-            0: "Routine clinical surveillance.",
-            1: "Monitor serial CBC and coags q12h; avoid unnecessary intramuscular injections.",
-            2: "Hold prophylactic anticoagulation if active bleeding; type and cross; check fibrinogen and D-dimer.",
-            3: "Urgent hematology consult; prepare platelet transfusion / cryoprecipitate / FFP for invasive procedures or bleeding; initiate massive transfusion protocol if hemorrhagic."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -713,11 +766,10 @@ class CoagulationDetector(BaseOrganDetector):
 class MetabolicDetector(BaseOrganDetector):
     """
     Evaluates systemic acid-base equilibrium, acidemia, and metabolic dysoxia.
-    Guideline: Stewart Acid-Base Approach & ABG Critical Care Protocols.
     """
 
     def __init__(self):
-        super().__init__(name="Metabolic", guideline="Stewart Acid-Base Approach & ABG Protocols")
+        super().__init__(name="Metabolic", guideline="pH and lactate thresholds only")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -732,6 +784,8 @@ class MetabolicDetector(BaseOrganDetector):
             missing.append("ph")
         if lactate is None:
             missing.append("lactate")
+        if ph is None and ph_max_val is None and lactate is None:
+            return self._insufficient(missing, "blood gas pH and lactate")
 
         cfg = METABOLIC_CONFIG
 
@@ -739,9 +793,9 @@ class MetabolicDetector(BaseOrganDetector):
         if (ph is not None and ph < cfg['ph_low_grade3']) or (lactate is not None and lactate >= cfg['lactate_grade3']):
             grade = 3
             if ph is not None and ph < cfg['ph_low_grade3']:
-                evidence.append(f"Severe life-threatening acidemia (pH {ph:.2f} < {cfg['ph_low_grade3']})")
+                evidence.append(f"Severe recorded acidemia (pH {ph:.2f} < {cfg['ph_low_grade3']})")
             if lactate is not None and lactate >= cfg['lactate_grade3']:
-                evidence.append(f"Severe metabolic dysoxia (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade3']} mmol/L)")
+                evidence.append(f"High lactate (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade3']} mmol/L)")
 
         # Grade 2: Moderate acidemia (pH < 7.25) or Lactate >= 4.0 or Severe alkalemia
         elif (ph is not None and (ph < cfg['ph_low_grade2'] or ph > cfg['ph_high_grade2'])) or \
@@ -754,7 +808,7 @@ class MetabolicDetector(BaseOrganDetector):
                 val = ph_max_val if ph_max_val is not None and ph_max_val > cfg['ph_high_grade2'] else ph
                 evidence.append(f"Severe alkalemia (pH {val:.2f} > {cfg['ph_high_grade2']})")
             if lactate is not None and lactate >= cfg['lactate_grade2']:
-                evidence.append(f"Hyperlactatemia / cellular hypoperfusion (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade2']})")
+                evidence.append(f"Raised lactate (Lactate {lactate:.1f} mmol/L >= {cfg['lactate_grade2']})")
 
         # Grade 1: Mild acid-base disruption
         elif (ph is not None and (ph < cfg['ph_low_grade1'] or ph > cfg['ph_high_grade1'])) or \
@@ -770,17 +824,17 @@ class MetabolicDetector(BaseOrganDetector):
             evidence.append("Arterial acid-base balance and serum lactate within acceptable physiological range.")
 
         descriptions = {
-            0: "Normal Acid-Base Homeostasis",
+            0: "No acid-base flag on recorded values",
             1: "Mild Acid-Base Imbalance / Borderline Hyperlactatemia",
-            2: "Moderate Metabolic Acidemia / Tissue Hypoperfusion",
-            3: "Severe Life-Threatening Acidemia / Metabolic Shutdown"
+            2: "Moderate acidemia and/or raised lactate",
+            3: "Severe acidemia and/or high lactate"
         }
 
         actions = {
-            0: "Routine clinical observation.",
-            1: "Serial blood gas evaluation in 4-6h; check hydration status and perfusion pressure.",
-            2: "Identify underlying etiology (sepsis, renal, toxins); repeat lactate q2-4h; optimize microvascular perfusion.",
-            3: "Immediate critical resuscitation: secure ventilation, titrate vasopressors, consider sodium bicarbonate if pH < 7.15 and refractory, evaluate urgent hemodialysis."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -797,11 +851,10 @@ class MetabolicDetector(BaseOrganDetector):
 class EndocrineDetector(BaseOrganDetector):
     """
     Evaluates glycemic stability, acute neuroglycopenia risk, and hyperosmolar stress.
-    Guideline: ADA Standards of Care for Hospitalized Patients & SSC Glycemic Guidelines.
     """
 
     def __init__(self):
-        super().__init__(name="Endocrine", guideline="ADA Hospitalized Glycemic Protocols & SSC")
+        super().__init__(name="Endocrine", guideline="Glucose thresholds only; no ketones or osmolality")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -818,6 +871,7 @@ class EndocrineDetector(BaseOrganDetector):
 
         if effective_min is None and effective_max is None:
             missing.append("glucose")
+            return self._insufficient(missing, "glucose")
 
         cfg = ENDOCRINE_CONFIG
 
@@ -828,7 +882,7 @@ class EndocrineDetector(BaseOrganDetector):
             if effective_min is not None and effective_min <= cfg['glucose_hypo_grade3']:
                 evidence.append(f"Severe neuroglycopenia risk (Glucose {effective_min:.0f} mg/dL <= {cfg['glucose_hypo_grade3']:.0f} mg/dL)")
             if effective_max is not None and effective_max >= cfg['glucose_hyper_grade3']:
-                evidence.append(f"Severe hyperosmolar hyperglycemia (Glucose {effective_max:.0f} mg/dL >= {cfg['glucose_hyper_grade3']:.0f} mg/dL)")
+                evidence.append(f"Very high glucose (Glucose {effective_max:.0f} mg/dL >= {cfg['glucose_hyper_grade3']:.0f} mg/dL)")
 
         # Grade 2: Significant hypoglycemia (<= 54) or DKA/HHS range (>= 250)
         elif (effective_min is not None and effective_min <= cfg['glucose_hypo_grade2']) or \
@@ -837,7 +891,7 @@ class EndocrineDetector(BaseOrganDetector):
             if effective_min is not None and effective_min <= cfg['glucose_hypo_grade2']:
                 evidence.append(f"Clinically significant hypoglycemia (Glucose {effective_min:.0f} mg/dL <= {cfg['glucose_hypo_grade2']:.0f} mg/dL)")
             if effective_max is not None and effective_max >= cfg['glucose_hyper_grade2']:
-                evidence.append(f"Marked hyperglycemia / DKA threshold (Glucose {effective_max:.0f} mg/dL >= {cfg['glucose_hyper_grade2']:.0f} mg/dL)")
+                evidence.append(f"Marked hyperglycemia (Glucose {effective_max:.0f} mg/dL >= {cfg['glucose_hyper_grade2']:.0f} mg/dL)")
 
         # Grade 1: Mild dysglycemia (<= 70 or >= 180)
         elif (effective_min is not None and effective_min <= cfg['glucose_hypo_grade1']) or \
@@ -851,17 +905,17 @@ class EndocrineDetector(BaseOrganDetector):
             evidence.append("Glycemic levels within critical care target envelope (70 - 180 mg/dL).")
 
         descriptions = {
-            0: "Euglycemic / Target Controlled",
+            0: "No glucose flag on recorded values",
             1: "Mild Dysglycemia / Stress Hyperglycemia",
-            2: "Significant Hypoglycemia or DKA/Hyperosmolar Range",
-            3: "Critical Neuroglycopenia or Severe Hyperosmolar Crisis"
+            2: "Significant hypoglycemia or marked hyperglycemia",
+            3: "Very low or very high glucose"
         }
 
         actions = {
-            0: "Routine glucose surveillance (q4-6h).",
-            1: "Titrate insulin regimen; target 140-180 mg/dL in ICU; recheck glucose in 2h.",
-            2: "If hypoglycemic: administer 25g IV D50W stat, recheck in 15m. If hyperglycemic: check ketones, blood gas, start IV insulin infusion.",
-            3: "Emergency bedside action: STAT IV D50W for hypoglycemia; aggressive IV fluid resuscitation + insulin infusion protocol for hyperosmolar state."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -878,11 +932,10 @@ class EndocrineDetector(BaseOrganDetector):
 class HematologicDetector(BaseOrganDetector):
     """
     Evaluates acute anemia, oxygen carrying capacity, and transfusion requirements.
-    Guideline: AABB Clinical Practice Guidelines & TRICC Restrictive Transfusion Protocols.
     """
 
     def __init__(self):
-        super().__init__(name="Hematologic", guideline="AABB Transfusion Guidelines & TRICC Trial")
+        super().__init__(name="Hematologic", guideline="Hemoglobin thresholds only")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -893,13 +946,14 @@ class HematologicDetector(BaseOrganDetector):
 
         if hgb is None:
             missing.append("hemoglobin")
+            return self._insufficient(missing, "hemoglobin")
 
         cfg = HEMATOLOGIC_CONFIG
 
-        # Grade 3: Severe anemia (Hgb < 7.0 g/dL) - Restrictive transfusion trigger met
+        # Grade 3: Severe anemia (Hgb < 7.0 g/dL)
         if hgb is not None and hgb < cfg['hgb_grade3']:
             grade = 3
-            evidence.append(f"Critical anemia below transfusion trigger (Hemoglobin {hgb:.1f} g/dL < {cfg['hgb_grade3']} g/dL)")
+            evidence.append(f"Severe anemia (Hemoglobin {hgb:.1f} g/dL < {cfg['hgb_grade3']} g/dL)")
 
         # Grade 2: Moderate anemia (Hgb < 8.0 g/dL)
         elif hgb is not None and hgb < cfg['hgb_grade2']:
@@ -916,15 +970,15 @@ class HematologicDetector(BaseOrganDetector):
         descriptions = {
             0: "Normal Hemoglobin / Oxygen Carrying Capacity",
             1: "Mild Anemia",
-            2: "Moderate Anemia (Evaluation for Transfusion Threshold)",
-            3: "Severe Critical Anemia (Restrictive Transfusion Trigger Reached)"
+            2: "Moderate anemia",
+            3: "Severe anemia (context unknown)"
         }
 
         actions = {
-            0: "Routine clinical monitoring.",
-            1: "Track serial CBC daily; avoid excessive phlebotomy loss.",
-            2: "Evaluate for acute blood loss, occult GI bleed, or hemolysis; crossmatch 2 units PRBCs on standby.",
-            3: "Transfuse 1 unit PRBCs immediately, reassess post-transfusion hemoglobin; search for active source of hemorrhage."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(
@@ -941,11 +995,10 @@ class HematologicDetector(BaseOrganDetector):
 class NutritionalDetector(BaseOrganDetector):
     """
     Evaluates nutritional vulnerability, severe cachexia, and metabolic reserve.
-    Guideline: ASPEN / ESPEN Clinical Practice Guidelines for Nutrition Support in ICU.
     """
 
     def __init__(self):
-        super().__init__(name="Nutritional", guideline="ASPEN/ESPEN Critical Care Nutrition Guidelines")
+        super().__init__(name="Nutritional", guideline="BMI thresholds only")
 
     def assess(self, vitals: Dict[str, Any]) -> OrganAssessment:
         evidence: List[str] = []
@@ -968,6 +1021,8 @@ class NutritionalDetector(BaseOrganDetector):
             missing.append("bmi")
         if albumin is None:
             missing.append("albumin")
+        if bmi is None and albumin is None:
+            return self._insufficient(missing, "BMI and albumin")
 
         cfg = NUTRITIONAL_CONFIG
 
@@ -1005,14 +1060,14 @@ class NutritionalDetector(BaseOrganDetector):
             0: "Adequate Nutritional Reserve",
             1: "Mild Nutritional Vulnerability / Class II Obesity",
             2: "Malnutrition Risk / Class III Morbid Obesity / Hypoalbuminemia",
-            3: "Severe Cachexia / Critical Refeeding Hazard"
+            3: "Very low BMI and/or low albumin"
         }
 
         actions = {
-            0: "Standard ICU nutritional support within 24-48h.",
-            1: "Dietitian evaluation; adjust medication dosing to ideal body weight.",
-            2: "Early enteral nutrition protocol; monitor electrolytes (phosphate, potassium, magnesium) to prevent refeeding syndrome.",
-            3: "Urgent nutrition consultation; initiate refeeding syndrome protocol with thiamine/electrolyte repletion before advancing calories."
+            0: system_action(self.name, 0),
+            1: system_action(self.name, 1),
+            2: system_action(self.name, 2),
+            3: system_action(self.name, 3),
         }
 
         return OrganAssessment(

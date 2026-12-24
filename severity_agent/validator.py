@@ -1,13 +1,9 @@
-"""
-ICU Guard v5.0 — Enhanced Clinical Prediction Validator
-======================================================
-Validates machine learning output integrity via 6 comprehensive clinical sanity checks:
-1. Physiological Cross-System Consistency Check (Are predicted risks congruent with all 11 organ systems?)
-2. Temporal Plausibility & Volatility Check      (Are vital dynamics and standard deviations temporally coherent?)
-3. Out-of-Distribution (OOD) Anomaly Check      (Detects covariate shift and unphysiological sensor artifacts)
-4. SHAP Multi-System Plausibility Check         (Are model drivers aligned with validated critical care biology?)
-5. Missing Data Burden & Subsystem Impact Check (Calculates subsystem-specific data missingness)
-6. Cross-Target Mathematical Contradiction Check (Verifies joint trajectory coherence across mortality/deterioration/severity)
+"""Consistency checks over model scores and rule flags.
+
+These checks catch missingness, implausible values, and disagreement between
+the models and the rules. They do not validate clinical correctness, and the
+feature check inspects global importances stored in the model bundle: this
+project computes no per-patient SHAP values and the dashboard shows none.
 """
 
 from dataclasses import dataclass, field
@@ -43,14 +39,14 @@ class ValidationReport:
 
 
 class PredictionValidator:
-    """Performs rigorous pre-bedside clinical verification on multi-target ML predictions."""
+    """Flags inconsistency and missingness. Not a clinical validation."""
 
     # Physiological plausibility boundaries (extreme biological limits)
     BIOLOGICAL_LIMITS = {
         'sbp': (30.0, 280.0),
         'meanbp': (25.0, 200.0),
         'heartrate': (20.0, 240.0),
-        'resprate': (4.0, 75.0),
+        'respiration': (4.0, 75.0),
         'temperature': (28.0, 43.5),
         'sao2': (30.0, 100.0),
         'ph': (6.75, 7.80),
@@ -69,17 +65,20 @@ class PredictionValidator:
         probabilities: Dict[str, float],
         organ_assessments: Dict[str, OrganAssessment],
         vitals: Dict[str, Any],
-        top_shap_features: Optional[Dict[str, List[Dict[str, Any]]]] = None
+        bundle_feature_importances: Optional[Dict[str, List[Dict[str, Any]]]] = None
     ) -> ValidationReport:
         """
-        Execute the 6-layer validation audit.
+        Run the consistency checks.
         """
         warnings: List[str] = []
         contradictions: List[str] = []
 
-        p_m = probabilities.get('p_mortality', 0.0)
-        p_d = probabilities.get('p_deterioration', 0.0)
-        p_s = probabilities.get('p_severe', 0.0)
+        # Missing means ineligible or unrun, never zero risk. The old
+        # .get(..., 0.0) plus the dropped severe target would have fired
+        # a fake 'high mortality despite low severity' warning on every
+        # sick patient.
+        p_m = probabilities.get('p_mortality')
+        p_d = probabilities.get('p_deterioration')
 
         # -------------------------------------------------------------
         # 1. Missing Data Burden & Subsystem Impact Check
@@ -122,16 +121,23 @@ class PredictionValidator:
         # -------------------------------------------------------------
         # 4. Cross-System Physiological Consistency Check
         # -------------------------------------------------------------
-        max_organ_grade = max((a.grade for a in organ_assessments.values()), default=0)
+        max_organ_grade = max((a.grade for a in organ_assessments.values() if a.grade is not None), default=0)
         critical_organs = [name for name, a in organ_assessments.items() if a.grade == 3]
 
-        if max_organ_grade == 3 and p_d < 0.15 and p_m < 0.10:
+        # Calibrated scale: base mortality is 8.5%, so the old "<0.10"
+        # flagged 489 patients, most of them ordinary ICU records with one
+        # extreme six-hour value. Below 2% -- a quarter of the base rate --
+        # beside a grade-3 system is the disagreement worth a look.
+        if (max_organ_grade == 3 and p_m is not None and p_m < 0.02
+                and (p_d is None or p_d < 0.02)):
             contradictions.append(
-                f"False Negative Alarm Risk: Severe organ failure present ({', '.join(critical_organs)} Grade 3), but ML predicted discordant low deterioration ({p_d:.2f}) and mortality ({p_m:.2f})."
+                f"False Negative Alarm Risk: Severe organ failure present, but the calibrated mortality probability is low ({p_m:.2f})."
             )
-            warnings.append("Physiological paradox: Bedside organ failure observed with discordant low ML scores.")
+            warnings.append("Disagreement: rule flags are severe while model scores are low.")
 
-        if max_organ_grade == 0 and p_m > 0.85:
+        # Grade 0 everywhere only means "normal" if the systems were assessed.
+        assessed = [a for a in organ_assessments.values() if a.grade is not None]
+        if assessed and max_organ_grade == 0 and p_m is not None and p_m > 0.30:
             warnings.append(
                 f"Potential False Positive: All physiological organ systems normal (Grade 0), but p_mortality is very high ({p_m:.2f}). Verify baseline comorbidities and age."
             )
@@ -141,28 +147,29 @@ class PredictionValidator:
         hr_val = vitals.get('heartrate_max') or vitals.get('heartrate_mean')
         try:
             if map_val is not None and float(map_val) < 50.0 and hr_val is not None and float(hr_val) < 50.0:
-                warnings.append(f"Severe simultaneous hypotension (MAP {map_val}) and bradycardia (HR {hr_val}): High impending arrest / complete AV block hazard.")
+                warnings.append(f"Severe simultaneous hypotension (MAP {map_val}) and bradycardia (HR {hr_val}): Window extremes may not be simultaneous; confirm the readings.")
         except (ValueError, TypeError):
             pass
 
         # -------------------------------------------------------------
         # 5. Cross-Target Contradiction Check
         # -------------------------------------------------------------
-        if p_m > 0.75 and p_d < 0.20:
-            contradictions.append(
-                f"Cross-target divergence: Extreme mortality risk ({p_m:.2f}) with negligible deterioration probability ({p_d:.2f})."
-            )
-
-        if p_s < 0.20 and p_m > 0.60:
-            contradictions.append(
-                f"Cross-target anomaly: High mortality ({p_m:.2f}) despite low disease severity score ({p_s:.2f})."
-            )
+        # Mortality and deterioration ask different questions of partly
+        # different patients, and deterioration is absent exactly where
+        # the patient is already sickest, so divergence between them is
+        # not a contradiction worth warning about. The old severe check
+        # is gone with its target.
+        if p_m is not None and p_d is not None and p_m > 0.30 and p_d < 0.01:
+            warnings.append(
+                f"High calibrated mortality ({p_m:.2f}) with a very low 24-hour "
+                f"deterioration probability ({p_d:.2f}); check the record rather "
+                "than averaging the two.")
 
         # -------------------------------------------------------------
-        # 6. Deepened SHAP Plausibility Alignment Check
+        # 6. Bundle feature-importance check (global, not per-patient)
         # -------------------------------------------------------------
-        if top_shap_features:
-            for tgt, feats in top_shap_features.items():
+        if bundle_feature_importances:
+            for tgt, feats in bundle_feature_importances.items():
                 if not feats:
                     continue
                 known_clinical_tokens = [
@@ -174,7 +181,7 @@ class PredictionValidator:
                     for f in feats[:5]
                 )
                 if not has_clinical_driver:
-                    warnings.append(f"SHAP Alert ({tgt}): Top predictive features do not include standard vital/laboratory drivers.")
+                    warnings.append(f"Feature-importance warning ({tgt}): top global bundle features include no standard vital sign or laboratory variable.")
 
         # -------------------------------------------------------------
         # Confidence & Validity Determination
@@ -249,10 +256,10 @@ class PredictionValidator:
         is_volatile = False
         if hr_std is not None and hr_std > 25.0:
             is_volatile = True
-            warnings.append(f"Extreme cardiac instability: HR Standard Deviation={hr_std:.1f} bpm > 25.0")
+            warnings.append(f"Wide heart-rate spread: HR Standard Deviation={hr_std:.1f} bpm > 25.0")
         if bp_std is not None and bp_std > 20.0:
             is_volatile = True
-            warnings.append(f"Severe vasomotor oscillation: MAP Standard Deviation={bp_std:.1f} mmHg > 20.0")
+            warnings.append(f"Wide MAP spread: MAP Standard Deviation={bp_std:.1f} mmHg > 20.0")
 
         status = "VOLATILE" if is_volatile else "STABLE"
         return status, warnings

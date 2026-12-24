@@ -1,19 +1,21 @@
-"""
-ICU Guard v5.0 — LLM Copilot Reviewer (Second Opinion Layer)
-============================================================
-Critiques the deterministic assessment, checks for clinical blind spots,
-drug-disease interactions, and potential diagnostic anchoring bias.
+"""An optional critique of the prototype output, not a second opinion.
+
+A language model with no access to the patient, the chart or checked
+guidelines cannot concur with a triage tier. This layer therefore looks for
+what the rules could not see — missing systems, window extremes that may not
+be simultaneous, calibrated hour-6 probabilities — and the offline path says exactly
+that instead of impersonating an intensivist.
 """
 
 from typing import Dict, Any, Optional
 import json
 
 from severity_agent.llm_copilot.client import LLMClient, AUTO_FALLBACK_MARKER
-from severity_agent.llm_copilot.safety import PHIScrubber, stamp_advisory
+from severity_agent.llm_copilot.safety import PHIScrubber, stamp_advisory, SYSTEM_GUARDRAILS
 
 
 class ClinicalReviewer:
-    """Provides an automated adjunctive second opinion on the pure Python assessment."""
+    """Names blind spots in the prototype output."""
 
     def __init__(self, client: Optional[LLMClient] = None):
         self.client = client or LLMClient()
@@ -27,52 +29,53 @@ class ClinicalReviewer:
         clean_vitals = PHIScrubber.sanitize_features(patient_vitals)
 
         prompt = f"""
-You are an expert Intensivist reviewing a Clinical Decision Support System's assessment.
-Critique the following automated evaluation and provide an objective second opinion.
+Critique the limits of this research prototype output. Do not diagnose, do
+not recommend treatment or tests as orders, and do not claim agreement with
+a clinical tier you cannot assess.
 
-[ASSESSMENT SUMMARY]
-- Severity Tier: {assessment_summary.get('severity_tier')}
-- Overall Score: {assessment_summary.get('overall_score')} / 10.0
-- Active Red Flags: {assessment_summary.get('active_red_flags')}
-- Primary Etiology: {assessment_summary.get('primary_etiology')}
-- Trajectory: {assessment_summary.get('trajectory')}
-- Active Syndromes: {[p.get('name') for p in assessment_summary.get('patterns', [])]}
-- Differential Diagnoses: {[d.get('diagnosis') for d in assessment_summary.get('differential_diagnoses', [])]}
+[OUTPUT]
+- Tier: {assessment_summary.get('severity_tier')}
+- Red flags: {assessment_summary.get('active_red_flags')}
+- Most prominent flag: {assessment_summary.get('most_prominent_finding')}
+- Flags: {[p.get('name') for p in assessment_summary.get('patterns', [])]}
+- Systems not assessed: {assessment_summary.get('insufficient_systems')}
 
-[PATIENT PHYSIOLOGICAL HIGHLIGHTS]
+[RECORDED VALUES]
 {json.dumps({k: v for k, v in clean_vitals.items() if v is not None and not str(v).lower() == 'nan'}, indent=2)}
 
-Please address:
-1. Agreement or disagreement with the assigned triage tier and primary etiology.
-2. Any subtle clinical blind spots (e.g. occult bleeding, mixed shock state, electrolyte hazards).
-3. Suggestions for specialized diagnostic workup (e.g. POCUS, specific lab assays).
-Keep your review concise, evidence-based, and actionable.
+Name the blind spots: missing inputs, extreme values that may be artifacts
+or non-simultaneous, and model scores whose labels await redefinition.
 """
-        system = "You are a Critical Care Specialist conducting a rigorous second-opinion review of an AI decision-support report."
-        
-        if not getattr(self.client, 'is_online', False):
-            return self._deterministic_review(assessment_summary)
+        system = SYSTEM_GUARDRAILS
 
-        response = self.client.complete(prompt, system_prompt=system)
-        # Detect AutoClient generic fallback (e.g. API 429 / network error)
-        if AUTO_FALLBACK_MARKER in response:
-            return self._deterministic_review(assessment_summary)
-        return response
+        # The previous agent left this method truncated here, so it returned
+        # None; the tests had never been run for this phase, which is how a
+        # missing body survived. Online path first, offline blind-spot text
+        # otherwise, both through the same dose/order filter.
+        if getattr(self.client, "is_online", False):
+            try:
+                response = self.client.complete(prompt, system_prompt=system)
+                if response and AUTO_FALLBACK_MARKER not in response:
+                    return response
+            except Exception:
+                pass
 
-    def _deterministic_review(self, assessment_summary: dict) -> str:
-        """Specialist second-opinion in deterministic mode."""
-        tier = assessment_summary.get('severity_tier', 'MODERATE')
-        primary = assessment_summary.get('primary_etiology', 'Systemic Stress')
-        flags = assessment_summary.get('active_red_flags', [])
-        return stamp_advisory(
-            f"### INTENSIVIST SECOND OPINION REVIEW (DETERMINISTIC MODE)\n\n"
-            f"**1. Triage Tier Alignment:** Concur with tier **{tier}**. "
-            f"The assigned severity reflects physiological organ burden and trajectory.\n\n"
-            f"**2. Primary Etiology:** Assessed as **{primary}**. "
-            f"{'Absolute red flags triggered: ' + '; '.join(flags) if flags else 'No contradictory red flags detected.'}\n\n"
-            f"**3. Clinical Blind Spot Screening:**\n"
-            f"- Ensure dynamic fluid responsiveness (passive leg raise or stroke volume variation) prior to indiscriminate volume loading.\n"
-            f"- Screen for medication-induced nephrotoxicity or drug-drug interactions.\n"
-            f"- Verify acid-base balance via repeat arterial blood gas in 2-4 hours.\n\n"
-            f"**4. Diagnostic Recommendations:** Bedside focused cardiac & lung ultrasound (POCUS); monitor continuous urine output and serial lactate."
+        insufficient = assessment_summary.get("insufficient_systems") or []
+        flags = [p.get("name") for p in assessment_summary.get("patterns", []) or []]
+        text = (
+            "### BLIND-SPOT REVIEW (offline, rule-based)\n\n"
+            f"- Tier the prototype produced: {assessment_summary.get('severity_tier')}. "
+            "This review can't concur with it or dispute it clinically; it has no "
+            "patient, no chart and no checked guideline.\n"
+            f"- Systems it couldn't assess: {', '.join(insufficient) if insufficient else 'not recorded in the summary'}. "
+            "An unassessed system isn't a normal one.\n"
+            f"- Flags that fired: {', '.join(f for f in flags if f) if flags else 'none listed'}. "
+            "Flags are descriptive because infection, FiO2, PEEP, imaging, baseline "
+            "creatinine, ketones, fibrin markers and drugs aren't in this data.\n"
+            "- Values are six-hour extremes, so findings shown together may not have "
+            "happened at the same time, and one artefact looks like a sustained "
+            "derangement.\n"
+            "- The two hour-6 models are calibrated, deterioration is exploratory (61 events), and APACHE still wins on mortality, so "
+            "quote the probability with its hour-6 window and eligibility, or not at all.\n"
         )
+        return stamp_advisory(text)

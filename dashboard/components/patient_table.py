@@ -44,8 +44,8 @@ class PatientTable:
             pagination={"rowsPerPage": config.ROWS_PER_PAGE, "sortBy": "id", "descending": False},
         ).classes("w-full glass-card")
 
-        # Quasar properties for dark mode, hover, and responsive layout
-        self.table.props("dark flat bordered separator=horizontal binary-state-sort dense")
+        # Quasar properties for the white presentation theme, hover, and responsive layout
+        self.table.props("flat bordered separator=horizontal binary-state-sort dense")
 
         # Custom Slot: Color-Coded TIER Badge
         self.table.add_slot(
@@ -53,17 +53,17 @@ class PatientTable:
             """
             <q-td :props="props">
                 <span :style="{
-                    backgroundColor: props.value === 'CRITICAL' ? 'rgba(220, 20, 60, 0.18)' :
-                                     props.value === 'HIGH' ? 'rgba(255, 140, 0, 0.18)' :
-                                     props.value === 'MODERATE' ? 'rgba(255, 215, 0, 0.18)' : 'rgba(50, 205, 50, 0.18)',
-                    color: props.value === 'CRITICAL' ? '#ff4d6d' :
-                           props.value === 'HIGH' ? '#ffa94d' :
-                           props.value === 'MODERATE' ? '#ffe066' : '#69db7c',
-                    border: '1px solid ' + (props.value === 'CRITICAL' ? '#DC143C' :
-                                            props.value === 'HIGH' ? '#FF8C00' :
-                                            props.value === 'MODERATE' ? '#FFD700' : '#32CD32'),
+                    backgroundColor: props.value === 'CRITICAL' ? 'rgba(230, 57, 70, 0.12)' :
+                                     props.value === 'HIGH' ? 'rgba(230, 126, 34, 0.14)' :
+                                     props.value === 'MODERATE' ? 'rgba(201, 138, 0, 0.14)' : 'rgba(23, 138, 80, 0.12)',
+                    color: props.value === 'CRITICAL' ? '#b42332' :
+                           props.value === 'HIGH' ? '#9a4a00' :
+                           props.value === 'MODERATE' ? '#7a5600' : '#0f6b3c',
+                    border: '1px solid ' + (props.value === 'CRITICAL' ? '#E63946' :
+                                            props.value === 'HIGH' ? '#E67E22' :
+                                            props.value === 'MODERATE' ? '#C98A00' : '#178A50'),
                     padding: '3px 8px',
-                    borderRadius: '5px',
+                    borderRadius: '2px',
                     fontWeight: '700',
                     fontSize: '0.72rem',
                     letterSpacing: '0.04em',
@@ -75,9 +75,9 @@ class PatientTable:
                         width: '6px',
                         height: '6px',
                         borderRadius: '50%',
-                        backgroundColor: props.value === 'CRITICAL' ? '#DC143C' :
-                                         props.value === 'HIGH' ? '#FF8C00' :
-                                         props.value === 'MODERATE' ? '#FFD700' : '#32CD32'
+                        backgroundColor: props.value === 'CRITICAL' ? '#E63946' :
+                                         props.value === 'HIGH' ? '#E67E22' :
+                                         props.value === 'MODERATE' ? '#C98A00' : '#178A50'
                     }"></span>
                     {{ props.value }}
                 </span>
@@ -91,8 +91,8 @@ class PatientTable:
             """
             <q-td :props="props">
                 <div class="row items-center justify-center q-gutter-xs">
-                    <span class="text-caption text-weight-bold" :class="parseFloat(props.value) > 50 ? 'text-negative' : 'text-grey-4'">
-                        {{ props.value }}
+                    <span class="text-caption text-weight-bold"  :class="props.value > 50 ? 'text-negative' : 'text-grey-8'">
+                        {{ props.row.p_deterioration_pct }}
                     </span>
                 </div>
             </q-td>
@@ -105,11 +105,11 @@ class PatientTable:
             """
             <q-td :props="props">
                 <div class="row justify-center q-gutter-xs no-wrap">
-                    <q-btn size="sm" dense flat round color="cyan-4" icon="visibility" @click.stop="$parent.$emit('preview', props.row)">
-                        <q-tooltip>Quick Clinical Preview</q-tooltip>
+                    <q-btn size="sm" dense flat round color="teal-7" icon="visibility" @click.stop="$parent.$emit('preview', props.row)">
+                        <q-tooltip>Preview recorded values</q-tooltip>
                     </q-btn>
-                    <q-btn size="sm" dense unelevated color="primary" label="Select" icon="check_circle" @click.stop="$parent.$emit('select', props.row)">
-                        <q-tooltip>Select Patient for Simulation</q-tooltip>
+                    <q-btn size="sm" dense flat color="primary" label="Open" icon-right="arrow_forward" @click.stop="$parent.$emit('select', props.row)">
+                        <q-tooltip>Open the synthetic simulation for this record</q-tooltip>
                     </q-btn>
                 </div>
             </q-td>

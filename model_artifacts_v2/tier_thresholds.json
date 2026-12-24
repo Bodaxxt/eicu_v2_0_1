@@ -1,0 +1,111 @@
+{
+  "generated_by": "training/derive_tier_thresholds.py",
+  "source": "*_oof_predictions.csv (nested 5-fold, calibrated) + manifest shipped thresholds",
+  "note": "OOF operating points describe models trained on 80% of the data; the shipped models saw everyone, so in-cohort scores are slightly more extreme and the dashboard tier mix is not a validation.",
+  "targets": {
+    "mortality": {
+      "artifact": "mortality",
+      "n_oof": 1704,
+      "events": 145,
+      "shipped_80pct_sensitivity_threshold": {
+        "threshold": 0.06988033436676826,
+        "alerts_per_100": 34.2,
+        "sensitivity": 0.828,
+        "specificity": 0.703,
+        "ppv": 0.206,
+        "npv": 0.978,
+        "tp": 120,
+        "fp": 463,
+        "fn": 25,
+        "tn": 1096
+      },
+      "rungs": {
+        "moderate": {
+          "threshold": 0.06988033436676826,
+          "alerts_per_100": 34.2,
+          "sensitivity": 0.828,
+          "specificity": 0.703,
+          "ppv": 0.206,
+          "npv": 0.978,
+          "tp": 120,
+          "fp": 463,
+          "fn": 25,
+          "tn": 1096,
+          "rule": "shipped pre-specified 80%-sensitivity threshold"
+        },
+        "high": {
+          "threshold": 0.17618172206211705,
+          "alerts_per_100": 13.7,
+          "sensitivity": 0.545,
+          "specificity": 0.901,
+          "ppv": 0.338,
+          "npv": 0.955,
+          "tp": 79,
+          "fp": 155,
+          "fn": 66,
+          "tn": 1404,
+          "rule": "smallest OOF threshold with specificity >= 0.90"
+        },
+        "critical": {
+          "threshold": 0.28135416132421825,
+          "alerts_per_100": 7.0,
+          "sensitivity": 0.29,
+          "specificity": 0.951,
+          "ppv": 0.353,
+          "npv": 0.935,
+          "tp": 42,
+          "fp": 77,
+          "fn": 103,
+          "tn": 1482,
+          "rule": "smallest OOF threshold with specificity >= 0.95"
+        }
+      }
+    },
+    "deterioration": {
+      "artifact": "deterioration_24h",
+      "n_oof": 1360,
+      "events": 61,
+      "shipped_80pct_sensitivity_threshold": {
+        "threshold": 0.035908270702734835,
+        "alerts_per_100": 46.6,
+        "sensitivity": 0.836,
+        "specificity": 0.551,
+        "ppv": 0.08,
+        "npv": 0.986,
+        "tp": 51,
+        "fp": 583,
+        "fn": 10,
+        "tn": 716
+      },
+      "rungs": {
+        "moderate": {
+          "threshold": 0.06287109153220066,
+          "alerts_per_100": 21.5,
+          "sensitivity": 0.541,
+          "specificity": 0.801,
+          "ppv": 0.113,
+          "npv": 0.974,
+          "tp": 33,
+          "fp": 259,
+          "fn": 28,
+          "tn": 1040,
+          "rule": "smallest OOF threshold with specificity >= 0.80"
+        },
+        "high": {
+          "threshold": 0.08950365670048478,
+          "alerts_per_100": 10.9,
+          "sensitivity": 0.311,
+          "specificity": 0.901,
+          "ppv": 0.128,
+          "npv": 0.965,
+          "tp": 19,
+          "fp": 129,
+          "fn": 42,
+          "tn": 1170,
+          "rule": "smallest OOF threshold with specificity >= 0.90"
+        }
+      },
+      "critical": "none by design: exploratory model, 61 events, PPV <= ~0.16; CRITICAL comes from mortality at 95% specificity or from the rules"
+    }
+  }
+}

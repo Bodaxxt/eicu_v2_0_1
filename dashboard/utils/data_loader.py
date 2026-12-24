@@ -4,6 +4,8 @@ Loads multilabel_cohort.csv, computes clinical severity tiers via SeverityAgent,
 and persists cached results for millisecond UI loading.
 """
 
+import hashlib
+import json
 import os
 import pickle
 import logging
@@ -21,6 +23,56 @@ from dashboard.utils.constants import (
 )
 
 logger = logging.getLogger("icu_guard.data_loader")
+
+# Files whose contents can change a tier. The cache had no invalidation at
+# all before phase 2, so changing a threshold left the dashboard showing
+# the old tiers until somebody deleted dashboard/cache/ by hand -- which
+# is also how a 91%-CRITICAL screen can survive its own fix.
+RULE_SOURCES = (
+    "severity_agent/data_quality.py", "severity_agent/config.py",
+    "severity_agent/detectors.py", "severity_agent/patterns.py",
+    "severity_agent/severity.py", "severity_agent/agent.py",
+    "dashboard/utils/data_loader.py", "training/predict.py", "training/common.py",
+)
+
+
+def cache_fingerprint() -> Dict[str, Any]:
+    """What the cached tiers were computed from.
+
+    RULES_VERSION is the human-readable part and should be bumped with any
+    threshold change, but the fingerprint does not rely on anyone
+    remembering: it hashes the rule sources themselves, and records the
+    size and mtime of the cohort and the model bundle.
+    """
+    from severity_agent.data_quality import RULES_VERSION
+    base = config.COHORT_CSV.parent
+    h = hashlib.sha256()
+    for rel in RULE_SOURCES:
+        f = base / rel
+        h.update(rel.encode())
+        h.update(f.read_bytes() if f.exists() else b"<missing>")
+    def stamp(f):
+        # Content hash, not mtime: copying or unzipping the project changes
+        # mtimes (zip keeps only 2-second granularity), which would throw
+        # away a perfectly valid cache and force a ~1-minute recompute on
+        # first launch. The files here are small (cohort ~1.3 MB), so
+        # hashing them costs milliseconds.
+        if not f.exists():
+            return {"size": None, "sha256": None}
+        data = f.read_bytes()
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    # Every v2 artifact, by name: the old fingerprint stamped one pickle,
+    # so swapping models at a new path would have left stale tiers looking
+    # current. data_loader.py and training/predict.py count as rule sources
+    # for the same reason.
+    artifacts = {f.name: stamp(f) for f in sorted(config.ARTIFACTS_DIR.glob("*"))
+                 if f.is_file()}
+    return {"rules_version": RULES_VERSION, "rules_sha256": h.hexdigest(),
+            "cohort": stamp(config.COHORT_CSV), "artifacts": artifacts}
+
+
+def _fingerprint_path():
+    return config.CACHE_DIR / "cohort_with_tiers_cache.fingerprint.json"
 logging.basicConfig(level=logging.INFO)
 
 
@@ -40,7 +92,22 @@ class DataLoader:
         if self._df is not None and not force_recompute:
             return self._df
 
-        # 1. Try Loading from Disk Cache (Pickle primary for Python 3.13 stability)
+        # 1. Disk cache, but only if it was computed by these rules from
+        #    these inputs. A cache written before fingerprinting existed
+        #    has no sidecar and is therefore never trusted.
+        if not force_recompute:
+            current = cache_fingerprint()
+            try:
+                saved = json.loads(_fingerprint_path().read_text())
+            except Exception:
+                saved = None
+            if saved != current:
+                if config.CACHE_PICKLE.exists() or config.CACHE_FILE.exists():
+                    logger.info(
+                        "Cached tiers were computed under different rules or inputs "
+                        f"(saved={saved and saved.get('rules_version')}, "
+                        f"current={current['rules_version']}); recomputing.")
+                return self.load_cohort(force_recompute=True)
         if not force_recompute:
             if config.CACHE_PICKLE.exists():
                 try:
@@ -72,7 +139,7 @@ class DataLoader:
         # Import SeverityAgent to compute deterministic clinical tiers
         from severity_agent.agent import SeverityAgent
 
-        agent = SeverityAgent(bundle_path=str(config.BUNDLE_PKL))
+        agent = SeverityAgent(artifacts_dir=str(config.ARTIFACTS_DIR))
         logger.info("Computing clinical severity tiers across cohort via SeverityAgent.batch_assess()...")
         
         batch_results = agent.batch_assess(raw_df, id_column="patientunitstayid")
@@ -92,7 +159,7 @@ class DataLoader:
                     "severity_tier",
                     "overall_score",
                     "p_mortality",
-                    "p_deterioration",
+                    "p_deterioration", "mortality_status", "deterioration_status",
                     "active_red_flags_count",
                     "recommended_action",
                 ]
@@ -102,7 +169,7 @@ class DataLoader:
         )
         
         # Fallback if any missing
-        merged_df["severity_tier"] = merged_df["severity_tier"].fillna(TIER_MODERATE)
+        merged_df["severity_tier"] = merged_df["severity_tier"].fillna("NOT ASSESSED")  # missing is not MODERATE
 
         # Cache to disk for instant future loads
         try:
@@ -118,6 +185,7 @@ class DataLoader:
             with open(config.CACHE_PICKLE, "wb") as pf:
                 pickle.dump(merged_df, pf, protocol=pickle.HIGHEST_PROTOCOL)
             logger.info(f"Saved pickle cache: {config.CACHE_PICKLE}")
+            _fingerprint_path().write_text(json.dumps(cache_fingerprint(), indent=2))
         except Exception as ce:
             logger.error(f"Failed to cache cohort data: {ce}")
 
@@ -164,19 +232,31 @@ class DataLoader:
         if "severity_tier" in df.columns:
             df["tier"] = df["severity_tier"].astype(str)
         else:
-            df["tier"] = TIER_MODERATE
+            df["tier"] = "NOT ASSESSED"
 
         # Formatted Probabilities
         if "p_deterioration" in df.columns:
-            df["p_deterioration_pct"] = df["p_deterioration"].apply(
-                lambda v: f"{v * 100:.1f}%" if pd.notna(v) else "0.0%"
-            )
+            # Ineligible reads as what it is. "N/A" invited the reader to
+            # assume missing data; most of these patients are ventilated.
+            status = df.get("deterioration_status", "")
+            df["p_deterioration_pct"] = [
+                f"{v * 100:.1f}%" if pd.notna(v)
+                else ("not applicable — already on organ support"
+                      if isinstance(s, str) and "organ support" in s
+                      else "not applicable")
+                for v, s in zip(df["p_deterioration"],
+                                status if hasattr(status, "__iter__") and not isinstance(status, str)
+                                else [""] * len(df))]
         else:
             df["p_deterioration_pct"] = "—"
 
+        # Numeric sort keys. Sorting the formatted text put 9% above 80%.
+        for col in ("p_deterioration", "p_mortality"):
+            df[col + "_sort"] = (pd.to_numeric(df[col], errors="coerce") * 100.0
+                                 if col in df.columns else None)
         if "p_mortality" in df.columns:
             df["p_mortality_pct"] = df["p_mortality"].apply(
-                lambda v: f"{v * 100:.1f}%" if pd.notna(v) else "0.0%"
+                lambda v: f"{v * 100:.1f}%" if pd.notna(v) else "not applicable"
             )
         else:
             df["p_mortality_pct"] = "—"
@@ -198,7 +278,7 @@ class DataLoader:
     def get_patient_row(self, patient_id: Union[str, int]) -> Optional[Dict[str, Any]]:
         """Return the full raw feature row for a patient, suitable for SeverityAgent.full_assessment().
 
-        This returns all 154 cohort columns without the normalised UI columns so the
+        This returns all cohort columns without the normalised UI columns so the
         agent receives a clean numeric feature dict.
 
         Args:
