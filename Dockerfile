@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py multilabel_cohort.csv ./
 COPY dashboard ./dashboard
 COPY severity_agent ./severity_agent
+COPY hl7_simulator ./hl7_simulator
 COPY model_artifacts_v2 ./model_artifacts_v2
 COPY training ./training
 
