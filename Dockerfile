@@ -30,9 +30,9 @@ RUN rm -rf dashboard/cache/* \
     && chown -R icuguard:icuguard /app
 
 USER icuguard
-EXPOSE 10000
+EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-  CMD python -c "import os,urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT','10000')}/healthz\", timeout=3)"
+    CMD python -c "import os,urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT','3000')}/healthz\", timeout=3)"
 
 CMD ["python", "app.py"]
