@@ -27,7 +27,7 @@ RUN if [ ! -f model_artifacts_v2/mortality_pipeline.pkl ]; then python training/
 
 # Precompute the cohort tier cache in the image so the first homepage
 # request does not recompute tiers for all patients on the runtime CPU.
-RUN python -c "from dashboard.utils.data_loader import DataLoader; DataLoader.load_cohort()"
+RUN python -c "from dashboard.utils.data_loader import DataLoader; DataLoader().load_cohort()"
 
 RUN mkdir -p dashboard/cache \
     && useradd --create-home --uid 10001 icuguard \
