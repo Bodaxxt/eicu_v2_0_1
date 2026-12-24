@@ -18,6 +18,11 @@ COPY app.py multilabel_cohort.csv ./
 COPY dashboard ./dashboard
 COPY severity_agent ./severity_agent
 COPY model_artifacts_v2 ./model_artifacts_v2
+COPY training ./training
+
+# The GitHub snapshot contains text artifacts only; regenerate the four
+# binary model pipelines deterministically from the cohort during build.
+RUN if [ ! -f model_artifacts_v2/mortality_pipeline.pkl ]; then python training/train.py; fi
 
 RUN rm -rf dashboard/cache/* \
     && mkdir -p dashboard/cache \
